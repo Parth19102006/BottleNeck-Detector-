@@ -106,6 +106,24 @@ def test_partial_oee_missing_defects_or_cycle_times_never_fabricates_effective_c
         assert s.utilization is None
         assert s.total_loss is None
         assert s.available_capacity > 0.0
+        assert s.downtime_loss >= 0.0
+        assert s.quality_loss is None
+
+        if missing_cols == ["defects"]:
+            assert s.performance is not None
+            assert s.speed_loss is not None
+            assert s.quality is None
+        else:
+            # Cycle times missing, defects available -> standalone quality is measurable,
+            # but quality_loss (u/hr) must remain None (no assumed 100% performance).
+            assert s.quality is not None
+            assert s.performance is None
+            assert s.speed_loss is None
+
+    if missing_cols != ["defects"]:
+        assert rc.primary_analysis.quality_loss is None
+        assert rc.dominant_cause != "Quality Loss"
+        assert "Quality Loss" not in rc.secondary_causes
 
     assert det.capacity_basis == "Available Capacity (Partial)"
     assert det.finding_tier != "Confirmed"

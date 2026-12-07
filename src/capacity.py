@@ -163,7 +163,7 @@ def _compute_stage_capacity(
     )
     quality_loss: float | None = (
         float((shift_quality_loss * scheduled_hours).sum() / total_scheduled_hours)
-        if profile.has_defects
+        if (profile.has_defects and profile.has_cycle_times)
         else None
     )
 
@@ -280,7 +280,8 @@ def calculate_capacity(df: pd.DataFrame) -> LineCapacityResult:
     warnings: list[str] = []
     if not profile.has_cycle_times:
         warnings.append(
-            "Cycle-time columns are unavailable; Performance and Speed Loss are marked unavailable."
+            "Cycle-time columns are unavailable; Performance, Speed Loss, and Quality Loss "
+            "(which depends on Performance) are marked unavailable."
         )
     if not profile.has_defects:
         warnings.append(
