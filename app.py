@@ -1,6 +1,19 @@
-"""Bottleneck Doctor - Initial Streamlit landing page (Phase 0)."""
+"""Bottleneck Doctor - Streamlit application (Phase 1: Data Foundation)."""
 
+from pathlib import Path
+
+import pandas as pd
 import streamlit as st
+
+from src.generator import SCENARIOS
+from src.schema import load_csv
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+SCENARIO_FILES = {
+    "breakdown": DATA_DIR / "sample_breakdown.csv",
+    "slow_tooling": DATA_DIR / "sample_slow_tooling.csv",
+    "under_capacity": DATA_DIR / "sample_under_capacity.csv",
+}
 
 st.set_page_config(
     page_title="Bottleneck Doctor",
@@ -183,7 +196,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Under Development · Phase 0 (Foundation)</span>
+            <span>Under Development · Phase 1 (Data Foundation)</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -266,19 +279,87 @@ def render_production_line_concept() -> None:
     )
 
 
+def render_data_section() -> None:
+    """Render the Phase 1 Data Explorer, template download, and CSV validation."""
+    st.markdown(
+        '<div class="section-heading">Production Data Explorer &amp; Validation</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "All demonstration production datasets are synthetically generated. "
+        "They are designed to simulate realistic manufacturing scenarios and are not actual factory production records."
+    )
+
+    col_left, col_right = st.columns([2, 1], gap="medium")
+    with col_left:
+        scenario_key = st.selectbox(
+            "Select a preloaded scenario",
+            options=list(SCENARIO_FILES.keys()),
+            format_func=lambda k: SCENARIOS[k].title,
+        )
+    with col_right:
+        template_path = DATA_DIR / "template.csv"
+        if template_path.exists():
+            st.write("")
+            st.download_button(
+                label="Download CSV Template",
+                data=template_path.read_bytes(),
+                file_name="template.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+    scenario = SCENARIOS[scenario_key]
+    st.info(f"**Scenario:** {scenario.description}")
+
+    csv_path = SCENARIO_FILES[scenario_key]
+    if csv_path.exists():
+        df_preview = pd.read_csv(csv_path)
+        st.write(f"Showing preview ({len(df_preview)} rows, {len(df_preview.columns)} columns):")
+        st.dataframe(df_preview.head(20), use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.markdown(
+        '<div class="section-heading">Upload &amp; Validate Custom CSV</div>',
+        unsafe_allow_html=True,
+    )
+    uploaded_file = st.file_uploader(
+        "Upload a production CSV file matching the schema",
+        type=["csv"],
+        help="One row per production stage per shift. Download the template above for reference.",
+    )
+    if uploaded_file is not None:
+        result = load_csv(uploaded_file)
+        if result.ok:
+            st.success(f"Validation passed! Loaded {len(result.data)} valid rows.")
+            for warn in result.warnings:
+                st.warning(warn)
+            st.dataframe(result.data.head(20), use_container_width=True, hide_index=True)
+        else:
+            st.error("Validation failed. Please fix the following issues:")
+            for err in result.errors:
+                st.markdown(f"- {err}")
+
+
 def main() -> None:
     """Entry point for the Bottleneck Doctor Streamlit application."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    st.divider()
-    render_planned_capabilities()
-    st.divider()
-    render_production_line_concept()
+    tab_overview, tab_data = st.tabs(["Overview", "Data"])
+
+    with tab_overview:
+        render_planned_capabilities()
+        st.divider()
+        render_production_line_concept()
+
+    with tab_data:
+        render_data_section()
+
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phase 0 Initial Foundation · Analytical modules will be added in upcoming phases."
+        "Bottleneck Doctor · Phase 1 Data Foundation · Analytical modules will be added in upcoming phases."
         "</p>",
         unsafe_allow_html=True,
     )

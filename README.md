@@ -35,9 +35,66 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 0 — Project Setup & Initial Deployment (Under Development)**
+**Phase 1 — Data Model & Synthetic Data Generator (Under Development)**
 
-This repository currently contains the initial project structure, configuration, and landing page. Core analytical modules, datasets, bottleneck calculations, and simulation workflows are planned for subsequent phases and are not yet implemented.
+Phase 1 establishes the production data schema, CSV validation (`src/schema.py`), synthetic minute-by-minute flow generator (`src/generator.py`), three preloaded scenarios, unit tests (`tests/`), and a Data Explorer & Validation tab in `app.py`. Core analytical modules (capacity calculations, bottleneck detection, root cause analysis, recommendations, and what-if simulation) are planned for subsequent phases.
+
+> **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## Production Data Schema
+
+The application consumes a single CSV table with **one row per production stage per shift** (`Cutting -> Welding -> Painting -> Assembly` by default).
+
+| Column | Type | Description |
+|---|---|---|
+| `shift_date` | Date (`YYYY-MM-DD`) | Production date |
+| `shift_id` | String | Shift identifier (e.g., `S1`, `S2`, `S3`) |
+| `stage` | String | Production stage name |
+| `stage_order` | Integer | Contiguous position in the production line (`1` = first stage) |
+| `machines` | Integer | Number of operating machines assigned to the stage (`>= 1`) |
+| `rated_rate` | Float | Rated production speed in units/hour per machine (`> 0`) |
+| `scheduled_min` | Float | Total planned production minutes (`> 0`, `<= 1440`) |
+| `downtime_min` | Float | Breakdown and maintenance minutes (`>= 0`) |
+| `starved_min` | Float | Idle minutes waiting for upstream input (`>= 0`) |
+| `blocked_min` | Float | Idle minutes waiting because downstream buffer is full (`>= 0`) |
+| `std_cycle_sec` | Float | Standard cycle time in seconds per unit (`> 0`) |
+| `actual_cycle_sec` | Float | Actual observed cycle time in seconds per unit (`> 0`) |
+| `units_processed` | Integer | Total units processed (good + defective, `>= 0`) |
+| `defects` | Integer | Rejected units (`>= 0`, `<= units_processed`) |
+| `queue_end` | Integer | Work-in-process (WIP) units waiting before the stage at shift end (`>= 0`) |
+
+Key time-accounting constraint: `downtime_min + starved_min + blocked_min <= scheduled_min`.
+
+---
+
+## Synthetic Data Generation & Scenarios
+
+`src/generator.py` runs a deterministic, minute-by-minute serial flow simulation across **14 consecutive days × 3 shifts/day × 4 stages = 168 shifts (672 rows)** per scenario, with finite inter-stage buffers so downtime, cycle-time degradation, starvation, blocking, and WIP accumulation remain physically consistent.
+
+### Preloaded Scenarios
+
+1. **`breakdown`** (`data/sample_breakdown.csv`): **Painting** experiences frequent, long machine breakdowns, making downtime the dominant loss while upstream WIP accumulates and downstream Assembly experiences starvation.
+2. **`slow_tooling`** (`data/sample_slow_tooling.csv`): **Welding** starts healthy, but its `actual_cycle_sec` gradually creeps up over the 14-day period while `std_cycle_sec` and downtime remain normal.
+3. **`under_capacity`** (`data/sample_under_capacity.csv`): **Painting** has insufficient machine capacity relative to line demand despite low downtime, normal cycle times, and healthy quality.
+
+### Reproducibility & Generating Datasets
+
+Generation is deterministic for a given random seed (default `SEED = 42`). To regenerate all three scenario CSVs and `data/template.csv`:
+
+```bash
+python -m src.generator
+```
+
+### Uploading Custom CSV Data
+
+Open the **Data** tab in the Streamlit app to preview any preloaded scenario, download `data/template.csv`, or upload your own CSV file for automated schema and consistency validation.
+
+### Assumptions & Limitations
+
+- The generator models a simplified serial line with finite buffers and mutually exclusive downtime, starvation, and blocking minutes.
+- The application has not been validated on real industrial production data.
 
 ## Running Locally
 
