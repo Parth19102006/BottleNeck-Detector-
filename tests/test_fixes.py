@@ -273,3 +273,104 @@ def test_invalid_inputs_raise_errors():
     )
     with pytest.raises(ValueError):
         recommend_fixes(df, cap, bad_det, rc)
+
+
+def test_starvation_and_blocking_at_painting_target_adjacent_stages_and_buffers():
+    def fn_flow(s_idx, name):
+        if name == "Painting":
+            return {
+                "machines": 1,
+                "rated_rate": 60.0,
+                "downtime_min": 96.0,
+                "starved_min": 60.0,
+                "blocked_min": 60.0,
+                "units_processed": 280,
+                "queue_end": 10 + s_idx * 10,
+            }
+        return {"machines": 2, "rated_rate": 60.0, "units_processed": 280}
+
+    df = _build_line_df(6, fn_flow)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=50.0)
+    res = recommend_fixes(df, cap, det, rc)
+
+    by_id = {r.fix_id: r for r in res.recommendations}
+    # Starvation at Painting -> Welding or Welding -> Painting Buffer
+    assert by_id["st_upstream_avail"].target_stage == "Welding"
+    assert by_id["st_upstream_sched"].target_stage == "Welding"
+    assert by_id["st_buffer_policy"].target_stage == "Welding → Painting Buffer"
+
+    # Blocking at Painting -> Assembly, Painting -> Assembly Buffer, or Welding (release)
+    assert by_id["bl_downstream_cap"].target_stage == "Assembly"
+    assert by_id["bl_buffer_cap"].target_stage == "Painting → Assembly Buffer"
+    assert by_id["bl_release_sched"].target_stage == "Welding"
+
+    # Material-flow fixes must not target Painting itself
+    for fix_id in (
+        "st_upstream_avail",
+        "st_upstream_sched",
+        "st_buffer_policy",
+        "bl_downstream_cap",
+        "bl_buffer_cap",
+        "bl_release_sched",
+    ):
+        assert by_id[fix_id].target_stage != "Painting"
+
+
+def test_first_stage_starvation_and_last_stage_blocking_boundary_handling():
+    # First stage (Cutting) is bottleneck with starvation
+    def fn_first(s_idx, name):
+        if name == "Cutting":
+            return {
+                "machines": 1,
+                "rated_rate": 60.0,
+                "downtime_min": 96.0,
+                "starved_min": 60.0,
+                "units_processed": 300,
+                "queue_end": 10 + s_idx * 10,
+            }
+        return {"machines": 2, "rated_rate": 60.0, "units_processed": 300}
+
+    df_first = _build_line_df(6, fn_first)
+    cap1 = calculate_capacity(df_first)
+    det1 = detect_bottleneck(df_first, cap1)
+    rc1 = analyze_root_cause(df_first, cap1, det1, demand_per_hr=50.0)
+    res1 = recommend_fixes(df_first, cap1, det1, rc1)
+
+    assert res1.primary_bottleneck == "Cutting"
+    assert all(r.category != "Starvation" for r in res1.recommendations)
+    assert any(
+        e.category == "Starvation" and "No upstream stage precedes Cutting" in e.reason
+        for e in res1.excluded_fixes
+    )
+
+    # Last stage (Assembly) is bottleneck with blocking
+    def fn_last(s_idx, name):
+        if name == "Assembly":
+            return {
+                "machines": 1,
+                "rated_rate": 60.0,
+                "downtime_min": 96.0,
+                "blocked_min": 60.0,
+                "units_processed": 300,
+                "queue_end": 10 + s_idx * 10,
+            }
+        return {"machines": 2, "rated_rate": 60.0, "units_processed": 300}
+
+    df_last = _build_line_df(6, fn_last)
+    cap2 = calculate_capacity(df_last)
+    det2 = detect_bottleneck(df_last, cap2)
+    rc2 = analyze_root_cause(df_last, cap2, det2, demand_per_hr=50.0)
+    res2 = recommend_fixes(df_last, cap2, det2, rc2)
+
+    assert res2.primary_bottleneck == "Assembly"
+    assert all(r.fix_id not in ("bl_downstream_cap", "bl_buffer_cap") for r in res2.recommendations)
+    assert any(
+        e.fix_id == "bl_downstream_cap" and "No downstream stage follows Assembly" in e.reason
+        for e in res2.excluded_fixes
+    )
+    # Upstream release scheduling at Painting is still valid when Assembly is blocked
+    by_id2 = {r.fix_id: r for r in res2.recommendations}
+    assert by_id2["bl_release_sched"].target_stage == "Painting"
+

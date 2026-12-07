@@ -396,9 +396,20 @@ def recommend_fixes(
         raise ValueError("rootcause_result must contain a primary_analysis.")
 
     primary = rootcause_result.primary_analysis
-    cap_stage = capacity_result.get_stage(primary.stage)
-    if cap_stage is None:
+    stages_sorted = sorted(capacity_result.stages, key=lambda s: s.stage_order)
+    primary_idx = next(
+        (i for i, s in enumerate(stages_sorted) if s.stage == primary.stage),
+        None,
+    )
+    if primary_idx is None:
         raise ValueError(f"Primary stage '{primary.stage}' not found in capacity_result.")
+    cap_stage = stages_sorted[primary_idx]
+    prev_stage = stages_sorted[primary_idx - 1].stage if primary_idx > 0 else None
+    next_stage = (
+        stages_sorted[primary_idx + 1].stage
+        if primary_idx < len(stages_sorted) - 1
+        else None
+    )
 
     warnings: list[str] = list(rootcause_result.warnings)
     is_tentative = (
@@ -447,10 +458,11 @@ def recommend_fixes(
     has_starvation = starved_ratio >= FLOW_SIGNAL_RATIO_THRESHOLD
     has_blocking = blocked_ratio >= FLOW_SIGNAL_RATIO_THRESHOLD
 
-    candidates: list[tuple[int, Fix, str, str, str, str, str]] = []
+    candidates: list[tuple[int, Fix, str, str, str, str, str, str]] = []
     excluded: list[ExcludedFix] = []
 
     for fix in FIX_CATALOG:
+        target_stage = primary.stage
         if fix.category in ("Starvation", "Blocking"):
             if fix.category == "Starvation":
                 if not has_starvation:
@@ -463,13 +475,38 @@ def recommend_fixes(
                         )
                     )
                     continue
+                if prev_stage is None:
+                    excluded.append(
+                        ExcludedFix(
+                            fix_id=fix.fix_id,
+                            title=fix.title,
+                            category=fix.category,
+                            reason=(
+                                f"No upstream stage precedes {primary.stage}; "
+                                "upstream/inter-stage starvation fix is not applicable."
+                            ),
+                        )
+                    )
+                    continue
                 tier = "Material Flow"
                 role_pts = 20
-                why = (
-                    f"{primary.stage} recorded {primary.starvation_equiv_min:.1f} starvation "
-                    f"equivalent minutes ({starved_ratio * 100:.1f}% of scheduled time)."
+                if fix.fix_id == "st_buffer_policy":
+                    target_stage = f"{prev_stage} → {primary.stage} Buffer"
+                    why = (
+                        f"{primary.stage} recorded {primary.starvation_equiv_min:.1f} starvation "
+                        f"equivalent minutes; reviewing the {target_stage} can cushion upstream supply variability."
+                    )
+                else:
+                    target_stage = prev_stage
+                    why = (
+                        f"{primary.stage} recorded {primary.starvation_equiv_min:.1f} starvation "
+                        f"equivalent minutes; addressing material flow at upstream stage {prev_stage} "
+                        f"can reduce input delays into {primary.stage}."
+                    )
+                sig = (
+                    f"Starvation at {primary.stage} = {primary.starvation_equiv_min:.1f} equiv. min "
+                    f"({starved_ratio * 100:.1f}% of scheduled time)."
                 )
-                sig = f"Starvation = {primary.starvation_equiv_min:.1f} equiv. min."
             else:
                 if not has_blocking:
                     excluded.append(
@@ -481,13 +518,58 @@ def recommend_fixes(
                         )
                     )
                     continue
+                if fix.fix_id in ("bl_downstream_cap", "bl_buffer_cap") and next_stage is None:
+                    excluded.append(
+                        ExcludedFix(
+                            fix_id=fix.fix_id,
+                            title=fix.title,
+                            category=fix.category,
+                            reason=(
+                                f"No downstream stage follows {primary.stage}; "
+                                "downstream blocking fix is not applicable."
+                            ),
+                        )
+                    )
+                    continue
+                if fix.fix_id == "bl_release_sched" and prev_stage is None:
+                    excluded.append(
+                        ExcludedFix(
+                            fix_id=fix.fix_id,
+                            title=fix.title,
+                            category=fix.category,
+                            reason=(
+                                f"No upstream stage precedes {primary.stage}; "
+                                "upstream release scheduling is not applicable."
+                            ),
+                        )
+                    )
+                    continue
                 tier = "Material Flow"
                 role_pts = 20
-                why = (
-                    f"{primary.stage} recorded {primary.blocking_equiv_min:.1f} blocking "
-                    f"equivalent minutes ({blocked_ratio * 100:.1f}% of scheduled time)."
+                if fix.fix_id == "bl_downstream_cap":
+                    target_stage = next_stage  # type: ignore[assignment]
+                    why = (
+                        f"{primary.stage} recorded {primary.blocking_equiv_min:.1f} blocking "
+                        f"equivalent minutes; relieving capacity at downstream stage {next_stage} "
+                        f"can absorb output from {primary.stage}."
+                    )
+                elif fix.fix_id == "bl_buffer_cap":
+                    target_stage = f"{primary.stage} → {next_stage} Buffer"
+                    why = (
+                        f"{primary.stage} recorded {primary.blocking_equiv_min:.1f} blocking "
+                        f"equivalent minutes; reviewing the {target_stage} can reduce full-buffer stops."
+                    )
+                else:
+                    target_stage = prev_stage  # type: ignore[assignment]
+                    why = (
+                        f"{primary.stage} recorded {primary.blocking_equiv_min:.1f} blocking "
+                        f"equivalent minutes; pacing material release from upstream stage {prev_stage} "
+                        f"can prevent downstream buffer saturation."
+                    )
+                sig = (
+                    f"Blocking at {primary.stage} = {primary.blocking_equiv_min:.1f} equiv. min "
+                    f"({blocked_ratio * 100:.1f}% of scheduled time)."
                 )
-                sig = f"Blocking = {primary.blocking_equiv_min:.1f} equiv. min."
         else:
             ok, why, sig, excl_reason = _category_signal_and_reason(
                 fix.category, primary, rootcause_result
@@ -516,7 +598,9 @@ def recommend_fixes(
             f"{tier} (+{role_pts}) + {rootcause_result.evidence_strength} evidence (+{ev_pts}) "
             f"+ catalog priority (+{prio_pts}) = {score}."
         )
-        candidates.append((score, fix, tier, why, sig, ranking_reason, rootcause_result.evidence_strength))
+        candidates.append(
+            (score, fix, target_stage, tier, why, sig, ranking_reason, rootcause_result.evidence_strength)
+        )
 
     candidates.sort(key=lambda item: (-item[0], item[1].base_priority, item[1].fix_id))
 
@@ -526,7 +610,7 @@ def recommend_fixes(
             fix_id=fix.fix_id,
             title=fix.title,
             category=fix.category,
-            target_stage=primary.stage,
+            target_stage=target_stage,
             relevance_tier=tier,
             relevance_score=score,
             ranking_reason=ranking_reason,
@@ -537,7 +621,7 @@ def recommend_fixes(
             evidence_strength=strength,
             is_tentative=is_tentative,
         )
-        for idx, (score, fix, tier, why, sig, ranking_reason, strength) in enumerate(
+        for idx, (score, fix, target_stage, tier, why, sig, ranking_reason, strength) in enumerate(
             candidates, start=1
         )
     ]

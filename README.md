@@ -53,7 +53,7 @@ Phase 5 adds `src/fixes.py`, unit and integration tests (`tests/test_fixes.py`),
 - **Slow Processing:** Tooling inspection/replacement, tooling recalibration, process parameter optimization, operator training.
 - **Quality Loss:** Defect-source investigation, process parameter adjustment, pre-bottleneck quality inspection.
 - **Structural Under-Capacity:** Add machine/parallel workstation, increase operating hours/add shift, outsource or redistribute workload.
-- **Starvation & Blocking (Material Flow):** Upstream material availability, upstream scheduling, buffer policy reviews, downstream capacity, buffer capacity, and production release pacing.
+- **Starvation & Blocking (Material Flow):** Upstream material availability, upstream scheduling, and incoming buffer policy reviews (targeting the preceding stage or `Preceding → Bottleneck Buffer`); downstream capacity, downstream buffer capacity, and upstream release pacing (targeting the following stage, `Bottleneck → Following Buffer`, or preceding release stage). Boundary stages without a required adjacent stage exclude those inapplicable fixes.
 
 ### Applicability Rules & Ranking Methodology
 
