@@ -31,6 +31,7 @@ UPSTREAM_BLOCKED_RATIO_THRESHOLD = 0.05
 DOWNSTREAM_STARVED_RATIO_THRESHOLD = 0.05
 VICTIM_STARVED_RATIO_THRESHOLD = 0.10
 SECONDARY_CONSTRAINT_TOLERANCE = 0.10
+NEAR_TIE_CAPACITY_PCT = 3.0
 
 # Queue trend significance thresholds
 MIN_TREND_SHIFTS = 3
@@ -486,10 +487,19 @@ def detect_bottleneck(
                     )
                 )
 
+    near_ties = [sc.stage for sc in secondary_constraints if sc.pct_above_primary <= NEAR_TIE_CAPACITY_PCT]
+    if near_ties:
+        warnings.append(
+            f"Near-tie capacity detected: '{selected.stage}' and {near_ties} are within "
+            f"{NEAR_TIE_CAPACITY_PCT:.0f}% effective capacity; finding downgraded from Confirmed to Likely."
+        )
+
     if not all_eff_measured:
         finding_tier = "Insufficient Evidence" if selected.score < 50 else "Likely"
     elif not has_sufficient_evidence:
         finding_tier = "Insufficient Evidence"
+    elif near_ties:
+        finding_tier = "Likely"
     elif selected.score >= 75:
         finding_tier = "Confirmed"
     else:
