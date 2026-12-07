@@ -1,0 +1,288 @@
+"""Bottleneck Doctor - Initial Streamlit landing page (Phase 0)."""
+
+import streamlit as st
+
+st.set_page_config(
+    page_title="Bottleneck Doctor",
+    page_icon="🏭",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+CUSTOM_CSS = """
+<style>
+    .block-container {
+        max-width: 1120px;
+        padding-top: 2.25rem;
+        padding-bottom: 3rem;
+    }
+    .status-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.3rem 0.75rem;
+        border-radius: 999px;
+        background-color: #FEF3C7;
+        color: #92400E;
+        border: 1px solid #FDE68A;
+        font-size: 0.82rem;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        margin-bottom: 0.9rem;
+    }
+    .status-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background-color: #D97706;
+        display: inline-block;
+    }
+    .hero-title {
+        font-size: 2.35rem;
+        font-weight: 700;
+        color: #0F172A;
+        margin: 0 0 0.35rem 0;
+        line-height: 1.15;
+        letter-spacing: -0.02em;
+    }
+    .hero-subtitle {
+        font-size: 1.12rem;
+        font-weight: 500;
+        color: #1D4ED8;
+        margin: 0 0 1rem 0;
+    }
+    .hero-intro {
+        font-size: 1rem;
+        line-height: 1.65;
+        color: #334155;
+        max-width: 780px;
+        margin-bottom: 0;
+    }
+    .section-heading {
+        font-size: 1.25rem;
+        font-weight: 650;
+        color: #0F172A;
+        margin-top: 0.25rem;
+        margin-bottom: 0.75rem;
+    }
+    .feature-card {
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-top: 3px solid #1D4ED8;
+        border-radius: 10px;
+        padding: 1.25rem 1.15rem;
+        height: 100%;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .feature-tag {
+        font-size: 0.72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #475569;
+        margin-bottom: 0.45rem;
+    }
+    .feature-title {
+        font-size: 1.05rem;
+        font-weight: 650;
+        color: #0F172A;
+        margin-bottom: 0.5rem;
+    }
+    .feature-desc {
+        font-size: 0.92rem;
+        line-height: 1.55;
+        color: #475569;
+        margin: 0;
+    }
+    .concept-box {
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 1.35rem 1.4rem;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .concept-box p {
+        font-size: 0.95rem;
+        line-height: 1.65;
+        color: #334155;
+        margin-bottom: 0.75rem;
+    }
+    .concept-box p:last-child {
+        margin-bottom: 0;
+    }
+    .flow-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        margin-top: 0.9rem;
+        padding-top: 0.9rem;
+        border-top: 1px solid #E2E8F0;
+    }
+    .flow-node {
+        background-color: #F1F5F9;
+        border: 1px solid #CBD5E1;
+        color: #1E293B;
+        border-radius: 6px;
+        padding: 0.35rem 0.7rem;
+        font-size: 0.84rem;
+        font-weight: 600;
+    }
+    .flow-arrow {
+        color: #64748B;
+        font-weight: 600;
+        font-size: 0.95rem;
+    }
+    .footer-note {
+        font-size: 0.84rem;
+        color: #64748B;
+        margin-top: 0.5rem;
+    }
+</style>
+"""
+
+FEATURES = [
+    {
+        "tag": "Module 01 · Planned",
+        "title": "Bottleneck Detection",
+        "description": (
+            "Pinpoint the exact workstation or process stage constraining overall "
+            "line throughput using cycle time, utilization, and queue behavior."
+        ),
+    },
+    {
+        "tag": "Module 02 · Planned",
+        "title": "Root Cause Analysis",
+        "description": (
+            "Diagnose why a constraint is occurring—distinguishing between "
+            "equipment downtime, changeover losses, scrap, and staffing gaps."
+        ),
+    },
+    {
+        "tag": "Module 03 · Planned",
+        "title": "Smart Recommendations",
+        "description": (
+            "Surface targeted operational and engineering interventions ranked "
+            "by expected throughput recovery and implementation feasibility."
+        ),
+    },
+    {
+        "tag": "Module 04 · Planned",
+        "title": "What-if Simulation",
+        "description": (
+            "Model proposed changes before floor execution, estimate financial "
+            "impact, and anticipate where the next bottleneck will shift."
+        ),
+    },
+]
+
+
+def render_hero() -> None:
+    """Render the application header, development status indicator, and intro."""
+    st.markdown(
+        """
+        <div class="status-badge">
+            <span class="status-dot"></span>
+            <span>Under Development · Phase 0 (Foundation)</span>
+        </div>
+        <h1 class="hero-title">Bottleneck Doctor</h1>
+        <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
+        <p class="hero-intro">
+            Bottleneck Doctor is a decision-support workspace built for production managers
+            and manufacturing engineers. It is designed to turn operational line data into
+            clear constraint diagnostics, actionable improvement options, and pre-deployment
+            impact estimates.
+        </p>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_planned_capabilities() -> None:
+    """Render the overview of planned application capabilities and feature cards."""
+    st.markdown(
+        '<div class="section-heading">Planned Capabilities</div>',
+        unsafe_allow_html=True,
+    )
+    st.write(
+        "Once complete, Bottleneck Doctor will guide teams through a structured "
+        "continuous-improvement loop: identifying the primary line constraint, "
+        "diagnosing its underlying causes, recommending targeted interventions, "
+        "estimating their financial return, and predicting the next bottleneck "
+        "that emerges after an improvement is made."
+    )
+
+    cols = st.columns(4, gap="medium")
+    for col, feature in zip(cols, FEATURES):
+        with col:
+            st.markdown(
+                f"""
+                <div class="feature-card">
+                    <div class="feature-tag">{feature["tag"]}</div>
+                    <div class="feature-title">{feature["title"]}</div>
+                    <p class="feature-desc">{feature["description"]}</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
+def render_production_line_concept() -> None:
+    """Render a concise explanation of how production-line constraints work."""
+    st.markdown(
+        '<div class="section-heading">Understanding the Production-Line Concept</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        """
+        <div class="concept-box">
+            <p>
+                A manufacturing production line operates as a sequence of interdependent
+                stations—such as material preparation, machining, assembly, inspection,
+                and packaging. Because each stage depends on the output of the preceding
+                stage, total line output is governed by the single slowest or most
+                constrained station: the <strong>bottleneck</strong>.
+            </p>
+            <p>
+                Improving a non-bottleneck station rarely increases finished-goods output
+                and can instead build excess work-in-process (WIP) inventory. Focusing
+                improvements on the active bottleneck—and anticipating how the constraint
+                shifts afterward—maximizes throughput and capital efficiency.
+            </p>
+            <div class="flow-strip" aria-label="Conceptual production line flow">
+                <span class="flow-node">1. Receiving &amp; Prep</span>
+                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-node">2. Processing</span>
+                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-node">3. Assembly</span>
+                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-node">4. Quality Check</span>
+                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-node">5. Packaging</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def main() -> None:
+    """Entry point for the Bottleneck Doctor Streamlit application."""
+    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+
+    render_hero()
+    st.divider()
+    render_planned_capabilities()
+    st.divider()
+    render_production_line_concept()
+    st.divider()
+    st.markdown(
+        '<p class="footer-note">'
+        "Bottleneck Doctor · Phase 0 Initial Foundation · Analytical modules will be added in upcoming phases."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
