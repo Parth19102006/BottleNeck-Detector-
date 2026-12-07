@@ -35,11 +35,47 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 2 — Capacity Calculation Engine (Under Development)**
+**Phase 3 — Bottleneck Detection Engine (Under Development)**
 
-Phase 2 adds `src/capacity.py`, a reusable capacity calculation engine, unit tests (`tests/test_capacity.py`), and a **Capacity** tab in `app.py`. Bottleneck identification, root-cause diagnosis, recommendations, and what-if simulations are planned for subsequent phases.
+Phase 3 adds `src/detection.py`, unit tests (`tests/test_detection.py`), and a **Bottleneck Detection** tab in `app.py`. Root-cause diagnosis, solution recommendations, and what-if simulations are planned for subsequent phases.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## Bottleneck Detection Engine (`src/detection.py`)
+
+`detect_bottleneck(df, capacity_result)` identifies the most likely production-line constraint using **explainable operational rules**, not a trained machine learning model.
+
+### Detection Methodology
+
+1. **Initial Candidate:** Uses the stage with the lowest `effective_capacity` as the starting candidate.
+2. **Operational Evidence:** Evaluates four corroborating signals per stage:
+   - **Utilization:** `>= 90%` (strong), `80–90%` (moderate), `< 80%` (weak).
+   - **Queue Trend:** Chronological linear regression on `queue_end` (WIP waiting *before* the stage at shift end). Trends are classified as `increasing`, `decreasing`, or `stable` only when slope (`|slope| >= 0.5` units/shift), total change (`>= 5` units), and Pearson correlation (`|r| >= 0.30`) exceed noise thresholds.
+   - **Upstream Blocking:** Immediately preceding stage exhibits `>= 5%` of scheduled time in blocking-equivalent minutes.
+   - **Downstream Starvation:** Immediately following stage exhibits `>= 5%` of scheduled time in starvation-equivalent minutes.
+3. **Victim-Stage Handling:** If the lowest-capacity stage has high own starvation (`>= 10%` of scheduled time), weak utilization (`< 80%`), and no growing upstream queue, it is flagged as a *possible victim stage* (constrained by upstream supply rather than internal capacity) and downgraded in favor of a strongly constrained non-victim stage if one exists.
+4. **Secondary Constraints:** Non-victim stages whose `effective_capacity` is within `10%` of the primary bottleneck's effective capacity are reported as secondary constraints.
+
+### Confidence Scoring (0–100)
+
+The confidence score is a transparent **heuristic indicator** (not a calibrated statistical probability):
+
+| Evidence | Points |
+|---|---:|
+| Lowest effective capacity | 40 |
+| Utilization `>= 90%` (`80–90%` = 10) | 20 |
+| Significantly growing queue before stage | 20 |
+| Upstream blocking evidence | 10 |
+| Downstream starvation evidence | 10 |
+
+Labels: **High** (`>= 75`), **Medium** (`50–74`), **Low** (`< 50`). When evidence is weak or conflicting, `has_sufficient_evidence` is set to `False` and a warning is emitted.
+
+### Limitations
+
+- Thresholds are rule-based heuristics and assume a serial production line where `stage_order` defines material flow.
+- Finite-buffer saturation can flatten `queue_end` growth once a buffer reaches capacity, even when a constraint remains active.
 
 ---
 

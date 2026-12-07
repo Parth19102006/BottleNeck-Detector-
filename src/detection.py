@@ -1,0 +1,423 @@
+"""Bottleneck detection engine for Bottleneck Doctor (Phase 3).
+
+Identifies the most likely production-line bottleneck using capacity metrics
+from ``src/capacity.py`` and chronological operational evidence from the
+validated production DataFrame.
+
+Important notes:
+- This module uses explainable operational rules, NOT a trained ML model.
+- ``queue_end`` represents WIP waiting *before* a stage at shift end.
+- Confidence scores (0-100) are heuristic indicators, not calibrated
+  statistical probabilities.
+- Root-cause diagnosis, solution recommendations, and what-if simulations are
+  intentionally excluded from this module (belonging to later phases).
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from src.capacity import LineCapacityResult, StageCapacity
+from src.schema import validate
+
+# Operational evidence thresholds
+HIGH_UTILIZATION_PCT = 90.0
+MODERATE_UTILIZATION_PCT = 80.0
+UPSTREAM_BLOCKED_RATIO_THRESHOLD = 0.05
+DOWNSTREAM_STARVED_RATIO_THRESHOLD = 0.05
+VICTIM_STARVED_RATIO_THRESHOLD = 0.10
+SECONDARY_CONSTRAINT_TOLERANCE = 0.10
+
+# Queue trend significance thresholds
+MIN_TREND_SHIFTS = 3
+MIN_TREND_SLOPE = 0.5
+MIN_TREND_TOTAL_CHANGE = 5.0
+MIN_TREND_CORRELATION = 0.30
+
+
+@dataclass(frozen=True)
+class QueueTrend:
+    """Linear trend summary for chronological ``queue_end`` before a stage."""
+
+    direction: str  # "increasing" | "decreasing" | "stable"
+    slope: float
+    correlation: float
+    total_change: float
+    is_significant: bool
+
+
+@dataclass(frozen=True)
+class StageDetection:
+    """Stage-level detection metrics, queue trend, and operational evidence."""
+
+    stage: str
+    stage_order: int
+    effective_capacity: float
+    good_throughput: float
+    utilization: float
+    utilization_evidence: str  # "strong" | "moderate" | "weak"
+    total_starvation_equiv_min: float
+    total_blocking_equiv_min: float
+    avg_queue_end: float
+    queue_trend_direction: str
+    queue_trend_slope: float
+    queue_trend_significant: bool
+    has_upstream_blocking: bool
+    has_downstream_starvation: bool
+    is_possible_victim: bool
+    victim_reason: str | None
+    score: int
+    evidence_notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, object]:
+        """Return detection metrics as a plain dictionary."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class SecondaryConstraint:
+    """Stage whose effective capacity is within 10% of the primary bottleneck."""
+
+    stage: str
+    stage_order: int
+    effective_capacity: float
+    pct_above_primary: float
+    utilization: float
+
+
+@dataclass
+class BottleneckResult:
+    """Structured bottleneck detection output for the production line."""
+
+    primary_bottleneck: str | None
+    effective_capacity: float | None
+    utilization: float | None
+    confidence_score: int
+    confidence_label: str  # "High" | "Medium" | "Low"
+    has_sufficient_evidence: bool
+    supporting_evidence: list[str]
+    selection_reasons: list[str]
+    possible_victim_stages: list[StageDetection]
+    secondary_constraints: list[SecondaryConstraint]
+    stage_results: list[StageDetection]
+    warnings: list[str] = field(default_factory=list)
+
+    def to_dataframe(self) -> pd.DataFrame:
+        """Convert stage-level detection results into a DataFrame."""
+        return pd.DataFrame([s.to_dict() for s in self.stage_results])
+
+    def get_stage(self, stage_name: str) -> StageDetection | None:
+        """Return detection details for a stage by name (case-insensitive)."""
+        target = stage_name.strip().lower()
+        for stage in self.stage_results:
+            if stage.stage.lower() == target:
+                return stage
+        return None
+
+
+def _analyze_queue_trend(queue_values: np.ndarray) -> QueueTrend:
+    """Compute chronological linear trend of ``queue_end`` before a stage."""
+    n = len(queue_values)
+    if n < MIN_TREND_SHIFTS:
+        return QueueTrend(
+            direction="stable",
+            slope=0.0,
+            correlation=0.0,
+            total_change=0.0,
+            is_significant=False,
+        )
+
+    x = np.arange(n, dtype=float)
+    y = np.asarray(queue_values, dtype=float)
+
+    if np.std(y) == 0.0:
+        return QueueTrend(
+            direction="stable",
+            slope=0.0,
+            correlation=0.0,
+            total_change=0.0,
+            is_significant=False,
+        )
+
+    slope = float(np.polyfit(x, y, 1)[0])
+    corr_matrix = np.corrcoef(x, y)
+    correlation = float(corr_matrix[0, 1]) if not np.isnan(corr_matrix[0, 1]) else 0.0
+    total_change = slope * float(n - 1)
+
+    is_significant = (
+        abs(slope) >= MIN_TREND_SLOPE
+        and abs(total_change) >= MIN_TREND_TOTAL_CHANGE
+        and abs(correlation) >= MIN_TREND_CORRELATION
+    )
+
+    if is_significant and slope > 0:
+        direction = "increasing"
+    elif is_significant and slope < 0:
+        direction = "decreasing"
+    else:
+        direction = "stable"
+
+    return QueueTrend(
+        direction=direction,
+        slope=slope,
+        correlation=correlation,
+        total_change=total_change,
+        is_significant=is_significant,
+    )
+
+
+def _utilization_evidence_level(utilization: float) -> str:
+    """Classify utilization into strong, moderate, or weak constraint evidence."""
+    if utilization >= HIGH_UTILIZATION_PCT:
+        return "strong"
+    if utilization >= MODERATE_UTILIZATION_PCT:
+        return "moderate"
+    return "weak"
+
+
+def _confidence_label(score: int) -> str:
+    """Map numeric heuristic confidence score (0-100) to High/Medium/Low."""
+    if score >= 75:
+        return "High"
+    if score >= 50:
+        return "Medium"
+    return "Low"
+
+
+def detect_bottleneck(
+    df: pd.DataFrame,
+    capacity_result: LineCapacityResult,
+) -> BottleneckResult:
+    """Identify the most likely bottleneck using capacity and operational evidence.
+
+    Parameters
+    ----------
+    df:
+        Validated production DataFrame (one row per stage per shift).
+    capacity_result:
+        ``LineCapacityResult`` produced by ``src.capacity.calculate_capacity``.
+    """
+    clean_df = validate(df).raise_if_invalid()
+    if capacity_result is None or not capacity_result.stages:
+        raise ValueError("capacity_result must contain at least one StageCapacity.")
+
+    stages_sorted: list[StageCapacity] = sorted(
+        capacity_result.stages,
+        key=lambda s: s.stage_order,
+    )
+    lowest_eff_cap = min(s.effective_capacity for s in stages_sorted)
+
+    stage_results: list[StageDetection] = []
+    warnings: list[str] = list(capacity_result.warnings)
+
+    for idx, cap in enumerate(stages_sorted):
+        stage_rows = clean_df[clean_df["stage"] == cap.stage].sort_values(
+            ["shift_date", "shift_id"], kind="mergesort"
+        )
+        trend = _analyze_queue_trend(stage_rows["queue_end"].to_numpy(dtype=float))
+        util_level = _utilization_evidence_level(cap.utilization)
+
+        # Upstream blocking at immediately preceding stage
+        has_upstream_blocking = False
+        if idx > 0:
+            upstream = stages_sorted[idx - 1]
+            upstream_sched_min = upstream.total_scheduled_hours * 60.0
+            if upstream_sched_min > 0:
+                upstream_blocked_ratio = upstream.blocking_loss_equiv_min / upstream_sched_min
+                has_upstream_blocking = upstream_blocked_ratio >= UPSTREAM_BLOCKED_RATIO_THRESHOLD
+
+        # Downstream starvation at immediately following stage
+        has_downstream_starvation = False
+        if idx < len(stages_sorted) - 1:
+            downstream = stages_sorted[idx + 1]
+            downstream_sched_min = downstream.total_scheduled_hours * 60.0
+            if downstream_sched_min > 0:
+                downstream_starved_ratio = (
+                    downstream.starvation_loss_equiv_min / downstream_sched_min
+                )
+                has_downstream_starvation = (
+                    downstream_starved_ratio >= DOWNSTREAM_STARVED_RATIO_THRESHOLD
+                )
+
+        # Victim-stage check: high own starvation + weak constraint evidence
+        own_sched_min = cap.total_scheduled_hours * 60.0
+        own_starved_ratio = (
+            cap.starvation_loss_equiv_min / own_sched_min if own_sched_min > 0 else 0.0
+        )
+        has_growing_queue = trend.is_significant and trend.direction == "increasing"
+        is_possible_victim = (
+            own_starved_ratio >= VICTIM_STARVED_RATIO_THRESHOLD
+            and util_level == "weak"
+            and not has_growing_queue
+        )
+        victim_reason = None
+        if is_possible_victim:
+            victim_reason = (
+                f"High starvation ({cap.starvation_loss_equiv_min:.1f} equiv. min, "
+                f"{own_starved_ratio * 100:.1f}% of scheduled time) with weak utilization "
+                f"({cap.utilization:.1f}%) and no growing upstream queue; likely constrained "
+                "by upstream supply rather than internal capacity."
+            )
+
+        # Additive heuristic score (0-100)
+        score = 0
+        evidence_notes: list[str] = []
+
+        if cap.effective_capacity == lowest_eff_cap:
+            score += 40
+            evidence_notes.append(
+                f"Lowest effective capacity in line ({cap.effective_capacity:.2f} u/hr)."
+            )
+
+        if util_level == "strong":
+            score += 20
+            evidence_notes.append(f"High utilization ({cap.utilization:.1f}% >= 90%).")
+        elif util_level == "moderate":
+            score += 10
+            evidence_notes.append(f"Moderate utilization ({cap.utilization:.1f}% in 80-90%).")
+
+        if has_growing_queue:
+            score += 20
+            evidence_notes.append(
+                f"Growing WIP queue before stage (+{trend.slope:.2f} units/shift, r={trend.correlation:.2f})."
+            )
+
+        if has_upstream_blocking:
+            score += 10
+            evidence_notes.append(
+                f"Upstream stage '{stages_sorted[idx - 1].stage}' shows blocking "
+                f"({stages_sorted[idx - 1].blocking_loss_equiv_min:.1f} equiv. min)."
+            )
+
+        if has_downstream_starvation:
+            score += 10
+            evidence_notes.append(
+                f"Downstream stage '{stages_sorted[idx + 1].stage}' shows starvation "
+                f"({stages_sorted[idx + 1].starvation_loss_equiv_min:.1f} equiv. min)."
+            )
+
+        stage_results.append(
+            StageDetection(
+                stage=cap.stage,
+                stage_order=cap.stage_order,
+                effective_capacity=cap.effective_capacity,
+                good_throughput=cap.good_throughput,
+                utilization=cap.utilization,
+                utilization_evidence=util_level,
+                total_starvation_equiv_min=cap.starvation_loss_equiv_min,
+                total_blocking_equiv_min=cap.blocking_loss_equiv_min,
+                avg_queue_end=cap.avg_queue_end,
+                queue_trend_direction=trend.direction,
+                queue_trend_slope=trend.slope,
+                queue_trend_significant=trend.is_significant,
+                has_upstream_blocking=has_upstream_blocking,
+                has_downstream_starvation=has_downstream_starvation,
+                is_possible_victim=is_possible_victim,
+                victim_reason=victim_reason,
+                score=score,
+                evidence_notes=evidence_notes,
+            )
+        )
+
+    possible_victims = [s for s in stage_results if s.is_possible_victim]
+
+    # Candidate selection: start from lowest effective capacity, but downgrade
+    # a victim stage if a non-victim stage has stronger operational constraint evidence.
+    by_capacity = sorted(stage_results, key=lambda s: (s.effective_capacity, -s.score))
+    initial_candidate = by_capacity[0]
+    selected = initial_candidate
+    selection_reasons: list[str] = []
+
+    if initial_candidate.is_possible_victim:
+        non_victims = [s for s in stage_results if not s.is_possible_victim]
+        strong_non_victims = [
+            s for s in non_victims if s.score >= 30 or s.utilization >= MODERATE_UTILIZATION_PCT
+        ]
+        if strong_non_victims:
+            selected = sorted(
+                strong_non_victims,
+                key=lambda s: (-s.score, s.effective_capacity),
+            )[0]
+            selection_reasons.append(
+                f"'{initial_candidate.stage}' had the lowest effective capacity "
+                f"({initial_candidate.effective_capacity:.2f} u/hr) but was flagged as a "
+                "possible victim stage due to high starvation and weak utilization."
+            )
+            selection_reasons.append(
+                f"Selected '{selected.stage}' instead based on stronger operational "
+                f"constraint evidence (score {selected.score}/100, utilization {selected.utilization:.1f}%)."
+            )
+            warnings.append(
+                f"Lowest-capacity stage '{initial_candidate.stage}' was downgraded as a "
+                f"possible victim stage in favor of '{selected.stage}'."
+            )
+        else:
+            selection_reasons.append(
+                f"'{initial_candidate.stage}' has the lowest effective capacity "
+                f"({initial_candidate.effective_capacity:.2f} u/hr) but is flagged as a "
+                "possible victim stage, and no other stage shows strong constraint evidence."
+            )
+            warnings.append(
+                "Insufficient or conflicting evidence: the lowest-capacity stage appears "
+                "starved without a clearly constrained alternative stage."
+            )
+    else:
+        selection_reasons.append(
+            f"'{selected.stage}' has the lowest effective capacity in the line "
+            f"({selected.effective_capacity:.2f} u/hr)."
+        )
+        if selected.evidence_notes:
+            selection_reasons.extend(selected.evidence_notes[1:])
+
+    # Evaluate whether evidence is sufficient for a confident call
+    non_capacity_evidence = selected.score - (
+        40 if selected.effective_capacity == lowest_eff_cap else 0
+    )
+    has_sufficient_evidence = (
+        not selected.is_possible_victim and selected.score >= 50 and non_capacity_evidence >= 10
+    )
+    if not has_sufficient_evidence and not any("Insufficient" in w for w in warnings):
+        warnings.append(
+            f"Low confidence for '{selected.stage}' (score {selected.score}/100): "
+            "operational evidence is weak or incomplete."
+        )
+
+    # Secondary constraints: non-victim stages within 10% of primary effective capacity
+    cap_threshold = selected.effective_capacity * (1.0 + SECONDARY_CONSTRAINT_TOLERANCE)
+    secondary_constraints: list[SecondaryConstraint] = []
+    for s in sorted(stage_results, key=lambda x: x.effective_capacity):
+        if s.stage == selected.stage or s.is_possible_victim:
+            continue
+        if selected.effective_capacity > 0 and s.effective_capacity <= cap_threshold:
+            pct_above = (
+                (s.effective_capacity - selected.effective_capacity)
+                / selected.effective_capacity
+                * 100.0
+            )
+            secondary_constraints.append(
+                SecondaryConstraint(
+                    stage=s.stage,
+                    stage_order=s.stage_order,
+                    effective_capacity=s.effective_capacity,
+                    pct_above_primary=pct_above,
+                    utilization=s.utilization,
+                )
+            )
+
+    return BottleneckResult(
+        primary_bottleneck=selected.stage,
+        effective_capacity=selected.effective_capacity,
+        utilization=selected.utilization,
+        confidence_score=selected.score,
+        confidence_label=_confidence_label(selected.score),
+        has_sufficient_evidence=has_sufficient_evidence,
+        supporting_evidence=list(selected.evidence_notes),
+        selection_reasons=selection_reasons,
+        possible_victim_stages=possible_victims,
+        secondary_constraints=secondary_constraints,
+        stage_results=stage_results,
+        warnings=warnings,
+    )

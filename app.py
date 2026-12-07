@@ -1,4 +1,4 @@
-"""Bottleneck Doctor - Streamlit application (Phase 2: Capacity Engine)."""
+"""Bottleneck Doctor - Streamlit application (Phase 3: Bottleneck Detection)."""
 
 from pathlib import Path
 
@@ -7,6 +7,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.capacity import calculate_capacity
+from src.detection import detect_bottleneck
 from src.generator import SCENARIOS
 from src.schema import load_csv
 
@@ -198,7 +199,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Under Development · Phase 2 (Capacity Engine)</span>
+            <span>Under Development · Phase 3 (Bottleneck Detection)</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -451,12 +452,126 @@ def render_capacity_section() -> None:
         st.plotly_chart(fig_loss, use_container_width=True)
 
 
+def render_detection_section() -> None:
+    """Render Phase 3 bottleneck detection results and operational evidence."""
+    st.markdown(
+        '<div class="section-heading">Bottleneck Detection &amp; Operational Evidence</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Identifies the most likely constraint using explainable operational rules "
+        "(effective capacity, utilization, WIP queue trend, upstream blocking, and "
+        "downstream starvation) rather than a trained ML model."
+    )
+
+    source_mode = st.radio(
+        "Data source",
+        options=["Preloaded Scenario", "Uploaded CSV"],
+        horizontal=True,
+        key="det_source_mode",
+    )
+
+    df_input: pd.DataFrame | None = None
+    if source_mode == "Preloaded Scenario":
+        scenario_key = st.selectbox(
+            "Select a preloaded scenario",
+            options=list(SCENARIO_FILES.keys()),
+            format_func=lambda k: SCENARIOS[k].title,
+            key="det_scenario_select",
+        )
+        csv_path = SCENARIO_FILES[scenario_key]
+        if csv_path.exists():
+            df_input = pd.read_csv(csv_path)
+    else:
+        uploaded = st.file_uploader(
+            "Upload a validated production CSV",
+            type=["csv"],
+            key="det_uploader",
+        )
+        if uploaded is not None:
+            res = load_csv(uploaded)
+            if res.ok:
+                df_input = res.data
+            else:
+                st.error("Validation failed:")
+                for err in res.errors:
+                    st.markdown(f"- {err}")
+
+    if df_input is None:
+        return
+
+    cap_result = calculate_capacity(df_input)
+    det_result = detect_bottleneck(df_input, cap_result)
+
+    for warn in det_result.warnings:
+        st.warning(warn)
+
+    m1, m2, m3, m4 = st.columns(4, gap="medium")
+    m1.metric("Primary Bottleneck", det_result.primary_bottleneck or "Undetermined")
+    m2.metric(
+        "Effective Capacity",
+        f"{det_result.effective_capacity:.2f} u/hr" if det_result.effective_capacity is not None else "—",
+    )
+    m3.metric(
+        "Utilization",
+        f"{det_result.utilization:.1f}%" if det_result.utilization is not None else "—",
+    )
+    m4.metric(
+        "Heuristic Confidence",
+        f"{det_result.confidence_score}/100 ({det_result.confidence_label})",
+    )
+
+    if not det_result.has_sufficient_evidence:
+        st.info(
+            "Operational evidence is limited or conflicting; treat the identified stage as tentative."
+        )
+
+    col_e1, col_e2 = st.columns(2, gap="medium")
+    with col_e1:
+        st.markdown("**Selection Reasons**")
+        for reason in det_result.selection_reasons:
+            st.markdown(f"- {reason}")
+    with col_e2:
+        st.markdown("**Secondary Constraints & Victim Stages**")
+        if det_result.secondary_constraints:
+            for sc in det_result.secondary_constraints:
+                st.markdown(
+                    f"- Secondary constraint: **{sc.stage}** "
+                    f"({sc.effective_capacity:.2f} u/hr, +{sc.pct_above_primary:.1f}% vs. primary)"
+                )
+        else:
+            st.markdown("- No secondary constraints within 10% of primary effective capacity.")
+
+        if det_result.possible_victim_stages:
+            for vs in det_result.possible_victim_stages:
+                st.markdown(f"- Possible victim stage: **{vs.stage}** — {vs.victim_reason}")
+
+    det_df = det_result.to_dataframe()
+    display_df = pd.DataFrame(
+        {
+            "Order": det_df["stage_order"],
+            "Stage": det_df["stage"],
+            "Effective Cap (u/hr)": det_df["effective_capacity"].round(2),
+            "Utilization (%)": det_df["utilization"].round(1),
+            "Queue Trend": det_df["queue_trend_direction"],
+            "Queue Slope (u/shift)": det_df["queue_trend_slope"].round(2),
+            "Upstream Blocking": det_df["has_upstream_blocking"],
+            "Downstream Starvation": det_df["has_downstream_starvation"],
+            "Victim Flag": det_df["is_possible_victim"],
+            "Score": det_df["score"],
+        }
+    )
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+
 def main() -> None:
     """Entry point for the Bottleneck Doctor Streamlit application."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    tab_overview, tab_data, tab_capacity = st.tabs(["Overview", "Data", "Capacity"])
+    tab_overview, tab_data, tab_capacity, tab_detection = st.tabs(
+        ["Overview", "Data", "Capacity", "Bottleneck Detection"]
+    )
 
     with tab_overview:
         render_planned_capabilities()
@@ -469,10 +584,13 @@ def main() -> None:
     with tab_capacity:
         render_capacity_section()
 
+    with tab_detection:
+        render_detection_section()
+
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phase 2 Capacity Engine · Analytical modules will be expanded in upcoming phases."
+        "Bottleneck Doctor · Phase 3 Bottleneck Detection · Root-cause diagnosis and simulation will be added in upcoming phases."
         "</p>",
         unsafe_allow_html=True,
     )
