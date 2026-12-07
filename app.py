@@ -1,10 +1,12 @@
-"""Bottleneck Doctor - Streamlit application (Phase 1: Data Foundation)."""
+"""Bottleneck Doctor - Streamlit application (Phase 2: Capacity Engine)."""
 
 from pathlib import Path
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
+from src.capacity import calculate_capacity
 from src.generator import SCENARIOS
 from src.schema import load_csv
 
@@ -196,7 +198,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Under Development · Phase 1 (Data Foundation)</span>
+            <span>Under Development · Phase 2 (Capacity Engine)</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -341,12 +343,118 @@ def render_data_section() -> None:
                 st.markdown(f"- {err}")
 
 
+def render_capacity_section() -> None:
+    """Render Phase 2 stage-level capacity metrics and loss breakdown."""
+    st.markdown(
+        '<div class="section-heading">Stage-Level Capacity &amp; Loss Analysis</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Computes theoretical capacity, Availability, Performance, Quality, "
+        "Effective Capacity, Actual Throughput, Utilization, and loss breakdown. "
+        "Starvation and blocking are reported separately as capacity-equivalent lost minutes."
+    )
+
+    source_mode = st.radio(
+        "Data source",
+        options=["Preloaded Scenario", "Uploaded CSV"],
+        horizontal=True,
+        key="cap_source_mode",
+    )
+
+    df_input: pd.DataFrame | None = None
+    if source_mode == "Preloaded Scenario":
+        scenario_key = st.selectbox(
+            "Select a preloaded scenario",
+            options=list(SCENARIO_FILES.keys()),
+            format_func=lambda k: SCENARIOS[k].title,
+            key="cap_scenario_select",
+        )
+        csv_path = SCENARIO_FILES[scenario_key]
+        if csv_path.exists():
+            df_input = pd.read_csv(csv_path)
+    else:
+        uploaded = st.file_uploader(
+            "Upload a validated production CSV",
+            type=["csv"],
+            key="cap_uploader",
+        )
+        if uploaded is not None:
+            res = load_csv(uploaded)
+            if res.ok:
+                df_input = res.data
+            else:
+                st.error("Validation failed:")
+                for err in res.errors:
+                    st.markdown(f"- {err}")
+
+    if df_input is None:
+        return
+
+    cap_result = calculate_capacity(df_input)
+    for warn in cap_result.warnings:
+        st.warning(warn)
+
+    cap_df = cap_result.to_dataframe()
+    display_df = pd.DataFrame(
+        {
+            "Order": cap_df["stage_order"],
+            "Stage": cap_df["stage"],
+            "Machines": cap_df["machines"].round(2),
+            "Rated Capacity (u/hr)": cap_df["rated_capacity"].round(2),
+            "Availability (%)": (cap_df["availability"] * 100.0).round(1),
+            "Performance (%)": (cap_df["performance"] * 100.0).round(1),
+            "Quality (%)": (cap_df["quality"] * 100.0).round(1),
+            "Effective Capacity (u/hr)": cap_df["effective_capacity"].round(2),
+            "Actual Throughput (u/hr)": cap_df["actual_throughput"].round(2),
+            "Utilization (%)": cap_df["utilization"].round(1),
+            "Good Units": cap_df["good_units"],
+            "Starvation Loss (Equivalent Minutes)": cap_df["starvation_loss_equiv_min"].round(1),
+            "Blocking Loss (Equivalent Minutes)": cap_df["blocking_loss_equiv_min"].round(1),
+        }
+    )
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+    col_c1, col_c2 = st.columns(2, gap="medium")
+    with col_c1:
+        fig_cap = go.Figure(
+            data=[
+                go.Bar(name="Rated Capacity", x=cap_df["stage"], y=cap_df["rated_capacity"]),
+                go.Bar(name="Effective Capacity", x=cap_df["stage"], y=cap_df["effective_capacity"]),
+                go.Bar(name="Actual Throughput", x=cap_df["stage"], y=cap_df["actual_throughput"]),
+            ]
+        )
+        fig_cap.update_layout(
+            title="Capacity vs. Actual Throughput (units/hr)",
+            barmode="group",
+            height=360,
+            margin=dict(l=20, r=20, t=45, b=20),
+        )
+        st.plotly_chart(fig_cap, use_container_width=True)
+
+    with col_c2:
+        fig_loss = go.Figure(
+            data=[
+                go.Bar(name="Downtime Loss", x=cap_df["stage"], y=cap_df["downtime_loss"]),
+                go.Bar(name="Speed Loss", x=cap_df["stage"], y=cap_df["speed_loss"]),
+                go.Bar(name="Quality Loss", x=cap_df["stage"], y=cap_df["quality_loss"]),
+            ]
+        )
+        fig_loss.update_layout(
+            title="Theoretical Production Loss Breakdown (units/hr)",
+            barmode="stack",
+            height=360,
+            margin=dict(l=20, r=20, t=45, b=20),
+        )
+        st.plotly_chart(fig_loss, use_container_width=True)
+
+
 def main() -> None:
     """Entry point for the Bottleneck Doctor Streamlit application."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    tab_overview, tab_data = st.tabs(["Overview", "Data"])
+    tab_overview, tab_data, tab_capacity = st.tabs(["Overview", "Data", "Capacity"])
 
     with tab_overview:
         render_planned_capabilities()
@@ -356,10 +464,13 @@ def main() -> None:
     with tab_data:
         render_data_section()
 
+    with tab_capacity:
+        render_capacity_section()
+
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phase 1 Data Foundation · Analytical modules will be added in upcoming phases."
+        "Bottleneck Doctor · Phase 2 Capacity Engine · Analytical modules will be expanded in upcoming phases."
         "</p>",
         unsafe_allow_html=True,
     )

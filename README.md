@@ -35,11 +35,34 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 1 — Data Model & Synthetic Data Generator (Under Development)**
+**Phase 2 — Capacity Calculation Engine (Under Development)**
 
-Phase 1 establishes the production data schema, CSV validation (`src/schema.py`), synthetic minute-by-minute flow generator (`src/generator.py`), three preloaded scenarios, unit tests (`tests/`), and a Data Explorer & Validation tab in `app.py`. Core analytical modules (capacity calculations, bottleneck detection, root cause analysis, recommendations, and what-if simulation) are planned for subsequent phases.
+Phase 2 adds `src/capacity.py`, a reusable capacity calculation engine, unit tests (`tests/test_capacity.py`), and a **Capacity** tab in `app.py`. Bottleneck identification, root-cause diagnosis, recommendations, and what-if simulations are planned for subsequent phases.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## Capacity Calculation Engine (`src/capacity.py`)
+
+`calculate_capacity(df)` validates input data via `src/schema.py` and computes stage-level metrics without hardcoding demand:
+
+- **Rated Capacity (units/hr):** `Machines × Rated Rate` (uses scheduled-minutes-weighted averages if machine counts or rated rates vary across shifts).
+- **Availability:** `(Σ Scheduled Minutes - Σ Downtime Minutes) / Σ Scheduled Minutes`.
+- **Performance:** Theoretical-capacity-weighted average of `min(std_cycle_sec / actual_cycle_sec, 1.0)`.
+- **Quality:** `(Total Units Processed - Total Defects) / Total Units Processed`.
+- **Effective Capacity (units/hr):** `Rated Capacity × Availability × Performance × Quality`.
+- **Actual Throughput (units/hr):** `Total Units Processed / Total Scheduled Hours`.
+- **Utilization (%):** `Actual Throughput / Effective Capacity × 100` (preserved even when `> 100%`, with a warning).
+- **Production Loss Breakdown (units/hr):**
+  - `Downtime Loss = Rated Capacity × (1 - Availability)`
+  - `Speed Loss = Rated Capacity × Availability × (1 - Performance)`
+  - `Quality Loss = Rated Capacity × Availability × Performance × (1 - Quality)`
+  - `Total Loss = Rated Capacity - Effective Capacity` (reconciles with the sum of the three losses).
+
+### Starvation and Blocking Semantics
+
+In the Phase 1 simulator, `starved_min` and `blocked_min` are computed as capacity-equivalent lost minutes (`1 - done / potential`) rather than elapsed wall-clock idle minutes. Therefore, `src/capacity.py` does **not** include them in Availability or Downtime Loss, and instead aggregates them separately as **Starvation Loss (Equivalent Minutes)** and **Blocking Loss (Equivalent Minutes)**.
 
 ---
 
