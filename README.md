@@ -35,11 +35,36 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 5 — Context-Aware Solution Recommendation Engine (Under Development)**
+**Phase 6.1 — What-If Simulation Engine (Under Development)**
 
-Phase 5 adds `src/fixes.py`, unit and integration tests (`tests/test_fixes.py`), and a **Solution Recommendations** tab in `app.py`. What-if simulation, throughput improvement estimation, ROI calculations, and next-bottleneck prediction are planned for Phase 6.
+Phase 6.1 adds `src/simulator.py` and unit/integration tests (`tests/test_simulator.py`). Financial ROI, cost/payback calculations, and the simulation dashboard tab are planned for Phase 6.2.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## What-If Simulation Engine (`src/simulator.py`)
+
+`simulate_fix(df, capacity_result, detection_result, recommendation, assumption=None)` applies an explicit, configurable `SimulationAssumption` to a deep copy of the production DataFrame, recalculates capacities across the entire line via `calculate_capacity()`, and re-runs `detect_bottleneck()`.
+
+### Intervention Assumption Methodology
+
+- **Downtime (`downtime_reduction_pct`):** Reduces `downtime_min` at the target stage by an assumed percentage.
+- **Slow Processing (`cycle_time_reduction_pct`):** Reduces `actual_cycle_sec` at the target stage (strictly `< 100%`).
+- **Quality (`defect_reduction_pct` / `pre_inspection_defect_reduction_pct`):** Reduces `defects` without artificially inflating physical machine processing rate.
+- **Structural Under-Capacity (`additional_machines`, `extra_scheduled_min_pct`, `workload_relief_pct`):** Increases machine count, scheduled minutes (capped at 1440 min/shift), or workload-relieved rated rate.
+- **Starvation & Blocking (`starvation_reduction_pct`, `blocking_reduction_pct`):** Reduces `starved_min` or `blocked_min` only; never treated as availability or downtime improvements.
+
+### Capacity, Throughput & Bottleneck-Shift Methodology
+
+- Serial line capacity is bounded by the lowest stage `effective_capacity` before and after simulation.
+- `estimated_throughput_gain = simulated_line_capacity - original_line_capacity`, ensuring zero artificial gain when improving a non-bottleneck stage.
+- Bottleneck detection (`detect_bottleneck`) is re-run on the full simulated line to determine whether the original bottleneck remains or shifts to another stage.
+
+### Limitations of Synthetic Assumptions
+
+- Simulation assumptions are user-configurable what-if estimates, not experimentally proven shop-floor outcomes.
+- Improving one stage in a static shift table does not dynamically re-simulate minute-by-minute inter-stage buffer queuing.
 
 ---
 
