@@ -299,10 +299,12 @@ def _apply_intervention(
         col = "starved_min" if param == "starvation_reduction_pct" else "blocked_min"
         sim_df.loc[mask, col] = (sim_df.loc[mask, col] * (1.0 - val / 100.0)).clip(lower=0.0)
         warnings.append(
-            f"Reducing {col} on '{bottleneck_stage}' adjusts flow idle signals only; "
-            "it does not alter machine availability or physical effective capacity."
+            f"Reducing {col} on '{bottleneck_stage}' may improve material flow, but its "
+            "throughput benefit cannot be quantified using the current aggregate capacity model "
+            "(does not alter machine availability or physical effective capacity); "
+            "upper-bound throughput estimate is unavailable."
         )
-        return True
+        return False
 
     if param == "extra_scheduled_min_pct":
         warnings.append(

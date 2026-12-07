@@ -56,7 +56,7 @@ Phase 6.1 adds `src/simulator.py` and unit/integration tests (`tests/test_simula
   - `uc_add_machine` (`additional_machines`): Increases parallel machine count at the target stage.
   - `uc_extra_shift` (`extra_scheduled_min_pct`): Increases total available operating hours, not hourly capacity rate (`units/hr`); hourly line-wide output estimates are marked unavailable.
   - `uc_redistribute` (`workload_relief_pct`): Offloads volume externally rather than speeding up internal machines; marked as not quantitatively supported in the current internal-stage schema.
-- **Starvation & Blocking (`starvation_reduction_pct`, `blocking_reduction_pct`):** Reduces `starved_min` or `blocked_min` only; never treated as availability or downtime improvements.
+- **Starvation & Blocking (`starvation_reduction_pct`, `blocking_reduction_pct`):** Reduces `starved_min` or `blocked_min` only; never treated as availability or downtime improvements. While these interventions may improve material flow, their throughput benefit cannot be quantified in the current aggregate capacity model (`estimated_upper_bound_*` fields are `None`).
 
 ### Capacity, Throughput, Demand & Bottleneck-Shift Methodology
 

@@ -138,14 +138,23 @@ def test_quality_improvement_and_pre_inspection_model():
     assert any("without increasing physical machine processing rate" in w for w in sim.warnings)
 
 
-def test_starvation_and_blocking_reductions_do_not_alter_availability():
+@pytest.mark.parametrize(
+    ("fix_id", "category", "target_stage"),
+    [
+        ("st_upstream_avail", "Starvation", "Welding"),
+        ("bl_downstream_cap", "Blocking", "Assembly"),
+    ],
+)
+def test_starvation_and_blocking_reductions_do_not_quantify_throughput(
+    fix_id, category, target_stage
+):
     df, cap, det, _, _ = _run_pipeline("breakdown")
-    st_rec = Recommendation(
+    rec = Recommendation(
         rank=1,
-        fix_id="st_upstream_avail",
-        title="Improve Upstream Material Availability",
-        category="Starvation",
-        target_stage="Welding",
+        fix_id=fix_id,
+        title=f"Test {category}",
+        category=category,
+        target_stage=target_stage,
         relevance_tier="Material Flow",
         relevance_score=50,
         ranking_reason="test",
@@ -156,11 +165,16 @@ def test_starvation_and_blocking_reductions_do_not_alter_availability():
         evidence_strength="High",
         is_tentative=False,
     )
-    sim = simulate_fix(df, cap, det, st_rec)
+    sim = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
 
     assert sim.capacity_gain_units_hr == pytest.approx(0.0)
     assert sim.simulated_line_capacity == pytest.approx(sim.original_line_capacity)
-    assert any("does not alter machine availability" in w for w in sim.warnings)
+    assert sim.estimated_upper_bound_throughput is None
+    assert sim.estimated_upper_bound_gain is None
+    assert sim.estimated_pct_improvement is None
+    for s in sim.stage_simulations:
+        assert s.simulated_effective_capacity == pytest.approx(s.original_effective_capacity)
+    assert any("cannot be quantified" in w for w in sim.warnings)
 
 
 def test_noop_and_non_bottleneck_produce_zero_line_gain():
