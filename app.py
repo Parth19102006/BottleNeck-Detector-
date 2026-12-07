@@ -1,4 +1,4 @@
-"""Bottleneck Doctor - Streamlit application (Phase 3: Bottleneck Detection)."""
+"""Bottleneck Doctor - Streamlit application (Phase 4: Root Cause Analysis)."""
 
 from pathlib import Path
 
@@ -9,6 +9,7 @@ import streamlit as st
 from src.capacity import calculate_capacity
 from src.detection import detect_bottleneck
 from src.generator import SCENARIOS
+from src.rootcause import analyze_root_cause
 from src.schema import load_csv
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -199,7 +200,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Under Development · Phase 3 (Bottleneck Detection)</span>
+            <span>Under Development · Phase 4 (Root Cause Analysis)</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -564,13 +565,153 @@ def render_detection_section() -> None:
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 
+def render_root_cause_section() -> None:
+    """Render Phase 4 root-cause diagnosis for the detected bottleneck."""
+    st.markdown(
+        '<div class="section-heading">Root Cause Analysis</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Investigates why the detected bottleneck is constrained using operational "
+        "loss breakdowns, cycle-time and defect signals, and optional demand."
+    )
+
+    source_mode = st.radio(
+        "Data source",
+        options=["Preloaded Scenario", "Uploaded CSV"],
+        horizontal=True,
+        key="rc_source_mode",
+    )
+
+    df_input: pd.DataFrame | None = None
+    demand_per_hr: float | None = None
+
+    if source_mode == "Preloaded Scenario":
+        scenario_key = st.selectbox(
+            "Select a preloaded scenario",
+            options=list(SCENARIO_FILES.keys()),
+            format_func=lambda k: SCENARIOS[k].title,
+            key="rc_scenario_select",
+        )
+        csv_path = SCENARIO_FILES[scenario_key]
+        if csv_path.exists():
+            df_input = pd.read_csv(csv_path)
+            demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
+    else:
+        col_u, col_d = st.columns([2, 1], gap="medium")
+        with col_u:
+            uploaded = st.file_uploader(
+                "Upload a validated production CSV",
+                type=["csv"],
+                key="rc_uploader",
+            )
+        with col_d:
+            provide_demand = st.checkbox("Provide demand (units/hr)", value=False, key="rc_has_demand")
+            if provide_demand:
+                demand_per_hr = st.number_input(
+                    "Target demand (units/hr)",
+                    min_value=1.0,
+                    value=80.0,
+                    step=5.0,
+                    key="rc_demand_input",
+                )
+        if uploaded is not None:
+            res = load_csv(uploaded)
+            if res.ok:
+                df_input = res.data
+            else:
+                st.error("Validation failed:")
+                for err in res.errors:
+                    st.markdown(f"- {err}")
+
+    if df_input is None:
+        return
+
+    cap_result = calculate_capacity(df_input)
+    det_result = detect_bottleneck(df_input, cap_result)
+    rc_result = analyze_root_cause(df_input, cap_result, det_result, demand_per_hr=demand_per_hr)
+
+    for warn in rc_result.warnings:
+        st.warning(warn)
+
+    primary = rc_result.primary_analysis
+    m1, m2, m3, m4 = st.columns(4, gap="medium")
+    m1.metric("Detected Bottleneck", rc_result.primary_bottleneck)
+    m2.metric("Dominant Root Cause", rc_result.dominant_cause)
+    m3.metric("Evidence Strength", rc_result.evidence_strength)
+    if rc_result.demand_available and primary.structural_gap_units_hr is not None:
+        m4.metric(
+            "Structural Demand Gap",
+            f"{primary.structural_gap_units_hr:.2f} u/hr ({primary.structural_gap_pct:.1f}%)",
+        )
+    else:
+        m4.metric("Structural Demand Gap", "Unavailable")
+
+    col_ev, col_sec = st.columns(2, gap="medium")
+    with col_ev:
+        st.markdown("**Supporting Evidence**")
+        for ev in rc_result.supporting_evidence:
+            st.markdown(f"- {ev}")
+        for note in primary.flow_evidence_notes:
+            st.markdown(f"- {note}")
+    with col_sec:
+        st.markdown("**Secondary Contributing Causes**")
+        if rc_result.secondary_causes:
+            for cause in rc_result.secondary_causes:
+                st.markdown(f"- {cause}")
+        else:
+            st.markdown("- No significant secondary causes.")
+
+    col_c1, col_c2 = st.columns(2, gap="medium")
+    with col_c1:
+        loss_labels = ["Downtime Loss", "Speed Loss", "Quality Loss"]
+        loss_values = [primary.downtime_loss, primary.speed_loss, primary.quality_loss]
+        if primary.structural_gap_units_hr is not None and primary.structural_gap_units_hr > 0:
+            loss_labels.append("Structural Gap")
+            loss_values.append(primary.structural_gap_units_hr)
+
+        fig_loss = go.Figure(data=[go.Bar(x=loss_labels, y=loss_values)])
+        fig_loss.update_layout(
+            title=f"{primary.stage}: Capacity Loss & Demand Gap (units/hr)",
+            height=350,
+            margin=dict(l=20, r=20, t=45, b=20),
+        )
+        st.plotly_chart(fig_loss, use_container_width=True)
+
+    with col_c2:
+        if rc_result.demand_available and rc_result.demand_per_hr is not None:
+            rc_df = rc_result.to_dataframe()
+            fig_dem = go.Figure(
+                data=[
+                    go.Bar(name="Rated Capacity", x=rc_df["stage"], y=rc_df["rated_capacity"]),
+                    go.Bar(name="Effective Capacity", x=rc_df["stage"], y=rc_df["effective_capacity"]),
+                ]
+            )
+            fig_dem.add_hline(
+                y=rc_result.demand_per_hr,
+                line_dash="dash",
+                annotation_text=f"Demand ({rc_result.demand_per_hr:.1f} u/hr)",
+            )
+            fig_dem.update_layout(
+                title="Demand vs. Rated & Effective Capacity (units/hr)",
+                barmode="group",
+                height=350,
+                margin=dict(l=20, r=20, t=45, b=20),
+            )
+            st.plotly_chart(fig_dem, use_container_width=True)
+        else:
+            st.info(
+                "Supply production demand (units/hr) to compare stage capacity against demand."
+            )
+
+
 def main() -> None:
     """Entry point for the Bottleneck Doctor Streamlit application."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    tab_overview, tab_data, tab_capacity, tab_detection = st.tabs(
-        ["Overview", "Data", "Capacity", "Bottleneck Detection"]
+    tab_overview, tab_data, tab_capacity, tab_detection, tab_rc = st.tabs(
+        ["Overview", "Data", "Capacity", "Bottleneck Detection", "Root Cause Analysis"]
     )
 
     with tab_overview:
@@ -587,10 +728,13 @@ def main() -> None:
     with tab_detection:
         render_detection_section()
 
+    with tab_rc:
+        render_root_cause_section()
+
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phase 3 Bottleneck Detection · Root-cause diagnosis and simulation will be added in upcoming phases."
+        "Bottleneck Doctor · Phase 4 Root Cause Analysis · Recommendations and what-if simulation will be added in upcoming phases."
         "</p>",
         unsafe_allow_html=True,
     )

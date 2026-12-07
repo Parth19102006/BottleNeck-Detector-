@@ -35,11 +35,36 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 3 — Bottleneck Detection Engine (Under Development)**
+**Phase 4 — Root Cause Analysis Engine (Under Development)**
 
-Phase 3 adds `src/detection.py`, unit tests (`tests/test_detection.py`), and a **Bottleneck Detection** tab in `app.py`. Root-cause diagnosis, solution recommendations, and what-if simulations are planned for subsequent phases.
+Phase 4 adds `src/rootcause.py`, unit and integration tests (`tests/test_rootcause.py`), and a **Root Cause Analysis** tab in `app.py`. Solution recommendations, what-if simulations, and ROI calculations are planned for subsequent phases.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## Root Cause Analysis Engine (`src/rootcause.py`)
+
+`analyze_root_cause(df, capacity_result, detection_result, demand_per_hr=None)` investigates why the detected bottleneck is constrained using explainable rules:
+
+### Categories & Loss Calculations
+
+- **Downtime:** Uses `downtime_loss` (units/hr) and its share of `total_operational_loss` alongside scheduled downtime percentage.
+- **Slow Processing:** Uses `speed_loss` (units/hr) and compares `avg_actual_cycle_sec` against `avg_std_cycle_sec`.
+- **Quality Loss:** Uses `quality_loss` (units/hr) and `defect_rate_pct`.
+- **Structural Under-Capacity:** When `demand_per_hr` is supplied and `demand_per_hr > rated_capacity`, computes `structural_gap_units_hr = demand_per_hr - rated_capacity` and `structural_gap_pct`. Active structural and operational causes are ranked by capacity impact (units/hr) without forcing mutual exclusivity—retaining secondary contributors.
+- **Starvation & Blocking:** Reported strictly as supporting material-flow evidence (`flow_evidence_notes`), never classified as equipment downtime.
+
+### Demand Handling
+
+- Demand is not stored in the CSV schema.
+- For preloaded scenarios, `demand_per_hr` is read from `SCENARIOS[key].demand_per_hr`.
+- For uploaded CSV files, users may optionally enter `demand_per_hr`; when omitted (`None`), structural under-capacity analysis is marked unavailable rather than guessed.
+
+### Assumptions & Limitations
+
+- Cause ranking compares structural demand gap against operational losses in units/hour; if no demand is provided, structural shortages cannot be detected.
+- Evidence strength (`High`, `Medium`, `Low`) reflects how clearly the dominant cause leads secondary causes, not a statistical probability.
 
 ---
 
