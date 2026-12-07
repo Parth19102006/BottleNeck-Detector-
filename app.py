@@ -819,13 +819,23 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
             loss_labels.append("Structural Gap")
             loss_values.append(primary.structural_gap_units_hr)
 
+        chart_title_loss = (
+            f"{primary.stage}: Capacity Loss & Demand Gap (units/hr)"
+            if primary.total_operational_loss is not None
+            else f"{primary.stage}: Measurable Capacity Losses (Total Unavailable)"
+        )
         fig_loss = go.Figure(data=[go.Bar(x=loss_labels, y=loss_values)])
         fig_loss.update_layout(
-            title=f"{primary.stage}: Capacity Loss & Demand Gap (units/hr)",
+            title=chart_title_loss,
             height=350,
             margin=dict(l=20, r=20, t=45, b=20),
         )
         st.plotly_chart(fig_loss, use_container_width=True)
+        if primary.total_operational_loss is None:
+            st.caption(
+                "Total operational loss and percentage shares are unavailable because "
+                "speed loss and/or quality loss cannot be measured from this dataset."
+            )
 
     with col_c2:
         if rc_result.demand_available and rc_result.demand_per_hr is not None:
@@ -1219,7 +1229,7 @@ def main() -> None:
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Integrated Phases 0–6 · Decision-support workspace for manufacturing bottleneck analysis."
+        "Bottleneck Doctor · Phases 0–7 Complete · Decision-support workspace for manufacturing bottleneck analysis."
         "</p>",
         unsafe_allow_html=True,
     )

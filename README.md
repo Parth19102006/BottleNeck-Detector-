@@ -316,3 +316,17 @@ Open the **Data** tab in the Streamlit app to preview any preloaded scenario, do
    ```bash
    streamlit run app.py
    ```
+
+5. Run the test suite:
+
+   ```bash
+   pytest -q
+   ```
+
+---
+
+## Validation Scope & Limitations
+
+- **Testing vs. Real-Factory Validation:** All automated tests (`pytest`) and demonstrations use synthetically generated scenarios and factory-style test fixtures. The application has **not** been validated using live production data from a real manufacturing facility.
+- **Missing Optional Measurements:** When optional columns (`defects`, `std_cycle_sec`, `actual_cycle_sec`, `starved_min`, `blocked_min`, `queue_end`) are absent, dependent metrics (`effective_capacity`, `utilization`, `quality_loss`, `total_operational_loss`, `queue_trend`, and quantified ROI) are marked **Unavailable** rather than silently approximated.
+- **Granularity:** The current importer requires one row per production stage per shift; machine-level or hourly aggregation is not yet supported.

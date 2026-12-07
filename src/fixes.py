@@ -299,10 +299,12 @@ def _category_signal_and_reason(
                 "",
                 f"Downtime loss at {primary.stage} ({primary.downtime_loss:.2f} u/hr) is below significance.",
             )
-        why = (
-            f"{primary.stage} is losing {primary.downtime_loss:.2f} u/hr to downtime "
-            f"({primary.downtime_loss_pct:.1f}% of operational loss)."
+        pct_str = (
+            f"{primary.downtime_loss_pct:.1f}% of operational loss"
+            if primary.downtime_loss_pct is not None
+            else f"{primary.scheduled_downtime_pct:.1f}% of scheduled time"
         )
+        why = f"{primary.stage} is losing {primary.downtime_loss:.2f} u/hr to downtime ({pct_str})."
         sig = (
             f"Downtime = {primary.scheduled_downtime_pct:.1f}% of scheduled time "
             f"({primary.downtime_loss:.2f} u/hr loss)."
@@ -328,7 +330,11 @@ def _category_signal_and_reason(
         )
         sig = (
             f"Speed loss = {primary.speed_loss:.2f} u/hr "
-            f"({primary.speed_loss_pct:.1f}% of operational loss)."
+            + (
+                f"({primary.speed_loss_pct:.1f}% of operational loss)."
+                if primary.speed_loss_pct is not None
+                else "(total operational loss share unavailable)."
+            )
         )
         return True, why, sig, ""
 
@@ -351,7 +357,11 @@ def _category_signal_and_reason(
         )
         sig = (
             f"Quality loss = {primary.quality_loss:.2f} u/hr "
-            f"({primary.quality_loss_pct:.1f}% of operational loss)."
+            + (
+                f"({primary.quality_loss_pct:.1f}% of operational loss)."
+                if primary.quality_loss_pct is not None
+                else "(total operational loss share unavailable)."
+            )
         )
         return True, why, sig, ""
 

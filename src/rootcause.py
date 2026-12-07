@@ -52,8 +52,8 @@ class StageRootCause:
     downtime_loss: float
     speed_loss: float | None
     quality_loss: float | None
-    total_operational_loss: float
-    downtime_loss_pct: float
+    total_operational_loss: float | None
+    downtime_loss_pct: float | None
     speed_loss_pct: float | None
     quality_loss_pct: float | None
     scheduled_downtime_pct: float
@@ -132,18 +132,23 @@ def _analyze_stage_root_cause(
             else 0.0
         )
 
-    speed_val = cap.speed_loss if cap.speed_loss is not None else 0.0
-    quality_val = cap.quality_loss if cap.quality_loss is not None else 0.0
-    total_op_loss = cap.downtime_loss + speed_val + quality_val
-
-    if total_op_loss > 0.0:
-        downtime_pct = (cap.downtime_loss / total_op_loss) * 100.0
-        speed_pct: float | None = (speed_val / total_op_loss) * 100.0 if cap.speed_loss is not None else None
-        quality_pct: float | None = (quality_val / total_op_loss) * 100.0 if cap.quality_loss is not None else None
+    all_op_losses_available = (cap.speed_loss is not None) and (cap.quality_loss is not None)
+    if all_op_losses_available:
+        assert cap.speed_loss is not None and cap.quality_loss is not None
+        total_op_loss: float | None = cap.downtime_loss + cap.speed_loss + cap.quality_loss
+        if total_op_loss > 0.0:
+            downtime_pct: float | None = (cap.downtime_loss / total_op_loss) * 100.0
+            speed_pct: float | None = (cap.speed_loss / total_op_loss) * 100.0
+            quality_pct: float | None = (cap.quality_loss / total_op_loss) * 100.0
+        else:
+            downtime_pct = 0.0
+            speed_pct = 0.0
+            quality_pct = 0.0
     else:
-        downtime_pct = 0.0
-        speed_pct = 0.0 if cap.speed_loss is not None else None
-        quality_pct = 0.0 if cap.quality_loss is not None else None
+        total_op_loss = None
+        downtime_pct = None
+        speed_pct = None
+        quality_pct = None
 
     demand_available = demand_per_hr is not None
     structural_gap_units_hr: float | None = None
@@ -172,40 +177,52 @@ def _analyze_stage_root_cause(
         )
 
     if cap.downtime_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+        pct_note = (
+            f"{downtime_pct:.1f}% of operational loss; "
+            if downtime_pct is not None
+            else "total operational loss share unavailable; "
+        )
         contributions.append(
             CauseContribution(
                 category="Downtime",
                 impact_units_hr=cap.downtime_loss,
                 detail=(
                     f"Downtime loss is {cap.downtime_loss:.2f} u/hr "
-                    f"({downtime_pct:.1f}% of operational loss; "
-                    f"{scheduled_downtime_pct:.1f}% of scheduled time)."
+                    f"({pct_note}{scheduled_downtime_pct:.1f}% of scheduled time)."
                 ),
             )
         )
 
     if cap.speed_loss is not None and cap.speed_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+        spd_note = (
+            f"{speed_pct:.1f}% of operational loss; "
+            if speed_pct is not None
+            else "total operational loss share unavailable; "
+        )
         contributions.append(
             CauseContribution(
                 category="Slow Processing",
                 impact_units_hr=cap.speed_loss,
                 detail=(
                     f"Speed loss is {cap.speed_loss:.2f} u/hr "
-                    f"({speed_pct:.1f}% of operational loss; avg cycle "
-                    f"{avg_actual_cycle:.2f}s vs. std {avg_std_cycle:.2f}s)."
+                    f"({spd_note}avg cycle {avg_actual_cycle:.2f}s vs. std {avg_std_cycle:.2f}s)."
                 ),
             )
         )
 
     if cap.quality_loss is not None and cap.quality_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+        ql_note = (
+            f"{quality_pct:.1f}% of operational loss; "
+            if quality_pct is not None
+            else ""
+        )
         contributions.append(
             CauseContribution(
                 category="Quality Loss",
                 impact_units_hr=cap.quality_loss,
                 detail=(
                     f"Quality loss is {cap.quality_loss:.2f} u/hr "
-                    f"({quality_pct:.1f}% of operational loss; defect rate "
-                    f"{defect_rate_pct:.2f}%)."
+                    f"({ql_note}defect rate {defect_rate_pct:.2f}%)."
                 ),
             )
         )
@@ -334,6 +351,11 @@ def analyze_root_cause(
             "was not found in capacity_result."
         )
 
+    if primary_analysis.total_operational_loss is None:
+        warnings.append(
+            "Total operational loss and percentage shares are unavailable because speed_loss "
+            "and/or quality_loss cannot be measured from the current dataset."
+        )
     supporting_evidence = list(primary_analysis.supporting_evidence)
     # Include upstream/downstream flow context from adjacent stages if present
     primary_idx = next(

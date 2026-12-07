@@ -74,8 +74,11 @@ def test_mandatory_only_dataset_runs_full_pipeline_gracefully():
 
     rc = analyze_root_cause(imp.data, cap, det, demand_per_hr=80.0)
     assert rc.primary_analysis.effective_capacity is None
+    assert rc.primary_analysis.downtime_loss >= 0.0
     assert rc.primary_analysis.speed_loss is None
     assert rc.primary_analysis.quality_loss is None
+    assert rc.primary_analysis.total_operational_loss is None
+    assert rc.primary_analysis.downtime_loss_pct is None
 
     fx = recommend_fixes(imp.data, cap, det, rc)
     assert all(r.category not in ("Slow Processing", "Quality Loss", "Starvation", "Blocking") for r in fx.recommendations)
@@ -122,8 +125,16 @@ def test_partial_oee_missing_defects_or_cycle_times_never_fabricates_effective_c
 
     if missing_cols != ["defects"]:
         assert rc.primary_analysis.quality_loss is None
+        assert rc.primary_analysis.total_operational_loss is None
+        assert rc.primary_analysis.downtime_loss_pct is None
+        assert rc.primary_analysis.downtime_loss >= 0.0
+        assert rc.primary_analysis.dominant_cause != "Quality Loss" if hasattr(rc.primary_analysis, "dominant_cause") else True
         assert rc.dominant_cause != "Quality Loss"
         assert "Quality Loss" not in rc.secondary_causes
+    else:
+        assert rc.primary_analysis.speed_loss is not None
+        assert rc.primary_analysis.total_operational_loss is None
+        assert rc.primary_analysis.downtime_loss_pct is None
 
     assert det.capacity_basis == "Available Capacity (Partial)"
     assert det.finding_tier != "Confirmed"
