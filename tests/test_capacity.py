@@ -56,8 +56,7 @@ def _two_stage_df(stage1_overrides=None, stage2_overrides=None) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_exact_multi_shift_formulas_and_loss_reconciliation():
-    # Stage 1: 3 shifts with different downtime, cycle time, units, defects, and starved/blocked
+def test_gross_vs_good_throughput_and_good_utilization():
     s1_shifts = [
         {
             "machines": 2,
@@ -124,12 +123,18 @@ def test_exact_multi_shift_formulas_and_loss_reconciliation():
     assert cutting.avg_production_per_shift == pytest.approx(600.0)
     assert cutting.quality == pytest.approx(0.95)
 
-    # Effective capacity & Actual throughput
-    expected_eff = 120.0 * 0.90 * expected_perf * 0.95
+    # Shift-level effective capacities weighted by scheduled hours (8h, 4h, 8h):
+    eff_1 = 120.0 * 0.90 * 0.80 * (570 / 600)
+    eff_2 = 120.0 * 0.90 * 1.00 * (390 / 400)
+    eff_3 = 120.0 * 0.90 * 1.00 * (750 / 800)
+    expected_eff = (8.0 * eff_1 + 4.0 * eff_2 + 8.0 * eff_3) / 20.0
     assert cutting.effective_capacity == pytest.approx(expected_eff)
+
+    # Gross vs Good throughput, and Utilization based on Good throughput
     assert cutting.total_scheduled_hours == pytest.approx(20.0)
-    assert cutting.actual_throughput == pytest.approx(1800 / 20.0)
-    assert cutting.utilization == pytest.approx((90.0 / expected_eff) * 100.0)
+    assert cutting.gross_throughput == pytest.approx(1800 / 20.0)
+    assert cutting.good_throughput == pytest.approx(1710 / 20.0)
+    assert cutting.utilization == pytest.approx((cutting.good_throughput / expected_eff) * 100.0)
 
     # Loss reconciliation
     assert (
@@ -142,6 +147,60 @@ def test_exact_multi_shift_formulas_and_loss_reconciliation():
     assert cutting.blocking_loss_equiv_min == pytest.approx(30.0)
 
 
+def test_varying_machines_rates_downtime_and_perf_time_weighted():
+    """Verify shift-level effective capacity and loss reconciliation when all inputs vary."""
+    s1_shifts = [
+        {
+            "machines": 1,
+            "rated_rate": 40.0,
+            "scheduled_min": 480.0,  # 8h, rated=40
+            "downtime_min": 0.0,     # avail=1.0
+            "std_cycle_sec": 60.0,
+            "actual_cycle_sec": 60.0,  # perf=1.0
+            "units_processed": 300,
+            "defects": 0,              # qual=1.0 -> eff=40
+        },
+        {
+            "machines": 3,
+            "rated_rate": 60.0,
+            "scheduled_min": 240.0,  # 4h, rated=180
+            "downtime_min": 120.0,   # avail=0.5
+            "std_cycle_sec": 60.0,
+            "actual_cycle_sec": 120.0,  # perf=0.5
+            "units_processed": 200,
+            "defects": 20,              # qual=0.9 -> eff=180*0.5*0.5*0.9=40.5
+        },
+        {
+            "machines": 2,
+            "rated_rate": 50.0,
+            "scheduled_min": 480.0,  # 8h, rated=100
+            "downtime_min": 96.0,    # avail=0.8
+            "std_cycle_sec": 60.0,
+            "actual_cycle_sec": 75.0,   # perf=0.8
+            "units_processed": 500,
+            "defects": 50,              # qual=0.9 -> eff=100*0.8*0.8*0.9=57.6
+        },
+    ]
+    df = _two_stage_df(stage1_overrides=s1_shifts)
+    result = calculate_capacity(df)
+    cutting = result.get_stage("Cutting")
+    assert cutting is not None
+
+    expected_rated = (8.0 * 40.0 + 4.0 * 180.0 + 8.0 * 100.0) / 20.0
+    expected_eff = (8.0 * 40.0 + 4.0 * 40.5 + 8.0 * 57.6) / 20.0
+    naive_eff = expected_rated * cutting.availability * cutting.performance * cutting.quality
+
+    assert cutting.rated_capacity == pytest.approx(expected_rated)
+    assert cutting.effective_capacity == pytest.approx(expected_eff)
+    assert cutting.effective_capacity != pytest.approx(naive_eff, abs=0.5)
+    assert (
+        cutting.downtime_loss + cutting.speed_loss + cutting.quality_loss
+    ) == pytest.approx(cutting.total_loss)
+    assert cutting.total_loss == pytest.approx(expected_rated - expected_eff)
+    assert any("varying machine counts" in w for w in result.warnings)
+    assert any("varying rated_rate" in w for w in result.warnings)
+
+
 def test_utilization_above_100_is_not_capped_and_emits_warning():
     s1_shifts = [
         {"units_processed": 1050, "defects": 0, "downtime_min": 0.0, "actual_cycle_sec": 60.0},
@@ -152,7 +211,8 @@ def test_utilization_above_100_is_not_capped_and_emits_warning():
     result = calculate_capacity(df)
     cutting = result.get_stage("Cutting")
     assert cutting is not None
-    # Actual throughput = 3150 / 24 = 131.25; Effective capacity = 120.0 -> 109.375%
+    # Good throughput = 3150 / 24 = 131.25; Effective capacity = 120.0 -> 109.375%
+    assert cutting.good_throughput == pytest.approx(131.25)
     assert cutting.utilization == pytest.approx(109.375)
     assert any(">100%" in w for w in result.warnings)
 
@@ -169,23 +229,9 @@ def test_zero_effective_capacity_handled_safely():
     assert cutting is not None
     assert cutting.quality == pytest.approx(0.0)
     assert cutting.effective_capacity == pytest.approx(0.0)
+    assert cutting.good_throughput == pytest.approx(0.0)
     assert cutting.utilization == pytest.approx(0.0)
     assert any("zero effective capacity" in w for w in result.warnings)
-
-
-def test_varying_machines_uses_weighted_average_with_warning():
-    s1_shifts = [
-        {"machines": 2, "scheduled_min": 480.0},
-        {"machines": 4, "scheduled_min": 480.0},
-        {"machines": 3, "scheduled_min": 480.0},
-    ]
-    df = _two_stage_df(stage1_overrides=s1_shifts)
-    result = calculate_capacity(df)
-    cutting = result.get_stage("Cutting")
-    assert cutting is not None
-    assert cutting.machines == pytest.approx(3.0)
-    assert cutting.rated_capacity == pytest.approx(180.0)
-    assert any("varying machine counts" in w for w in result.warnings)
 
 
 def test_invalid_dataframe_raises_validation_error():
@@ -209,6 +255,7 @@ def test_scenarios_capacity_and_loss_reconciliation(scenario_key):
         assert 0.0 <= stage.availability <= 1.0
         assert 0.0 <= stage.performance <= 1.0
         assert 0.0 <= stage.quality <= 1.0
+        assert stage.good_throughput <= stage.gross_throughput
         assert (
             stage.downtime_loss + stage.speed_loss + stage.quality_loss
         ) == pytest.approx(stage.total_loss, abs=1e-6)

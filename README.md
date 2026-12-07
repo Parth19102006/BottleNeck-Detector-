@@ -47,18 +47,15 @@ Phase 2 adds `src/capacity.py`, a reusable capacity calculation engine, unit tes
 
 `calculate_capacity(df)` validates input data via `src/schema.py` and computes stage-level metrics without hardcoding demand:
 
-- **Rated Capacity (units/hr):** `Machines × Rated Rate` (uses scheduled-minutes-weighted averages if machine counts or rated rates vary across shifts).
+- **Rated Capacity (units/hr):** Scheduled-hours-weighted average of `Machines × Rated Rate` across shifts.
 - **Availability:** `(Σ Scheduled Minutes - Σ Downtime Minutes) / Σ Scheduled Minutes`.
 - **Performance:** Theoretical-capacity-weighted average of `min(std_cycle_sec / actual_cycle_sec, 1.0)`.
 - **Quality:** `(Total Units Processed - Total Defects) / Total Units Processed`.
-- **Effective Capacity (units/hr):** `Rated Capacity × Availability × Performance × Quality`.
-- **Actual Throughput (units/hr):** `Total Units Processed / Total Scheduled Hours`.
-- **Utilization (%):** `Actual Throughput / Effective Capacity × 100` (preserved even when `> 100%`, with a warning).
-- **Production Loss Breakdown (units/hr):**
-  - `Downtime Loss = Rated Capacity × (1 - Availability)`
-  - `Speed Loss = Rated Capacity × Availability × (1 - Performance)`
-  - `Quality Loss = Rated Capacity × Availability × Performance × (1 - Quality)`
-  - `Total Loss = Rated Capacity - Effective Capacity` (reconciles with the sum of the three losses).
+- **Effective Capacity (units/hr):** Calculated per shift (`Shift Rated Capacity × Shift Availability × Shift Performance × Shift Quality`) and aggregated across shifts using a scheduled-hours-weighted average.
+- **Gross Throughput (units/hr):** `Total Units Processed / Total Scheduled Hours`.
+- **Good Throughput (units/hr):** `Good Units / Total Scheduled Hours`.
+- **Utilization (%):** `Good Throughput / Effective Capacity × 100` (preserved even when `> 100%`, with a warning).
+- **Production Loss Breakdown (units/hr):** Computed per shift (`Downtime Loss`, `Speed Loss`, `Quality Loss`) and aggregated using scheduled-hours-weighted averages so that `Downtime Loss + Speed Loss + Quality Loss = Rated Capacity - Effective Capacity = Total Loss`.
 
 ### Starvation and Blocking Semantics
 
@@ -94,7 +91,7 @@ Key time-accounting constraint: `downtime_min + starved_min + blocked_min <= sch
 
 ## Synthetic Data Generation & Scenarios
 
-`src/generator.py` runs a deterministic, minute-by-minute serial flow simulation across **14 consecutive days × 3 shifts/day × 4 stages = 168 shifts (672 rows)** per scenario, with finite inter-stage buffers so downtime, cycle-time degradation, starvation, blocking, and WIP accumulation remain physically consistent.
+`src/generator.py` runs a deterministic, minute-by-minute serial flow simulation across **14 consecutive days × 3 shifts/day = 42 shifts** (**42 shifts × 4 stages = 168 rows** per scenario), with finite inter-stage buffers so downtime, cycle-time degradation, starvation, blocking, and WIP accumulation remain physically consistent.
 
 ### Preloaded Scenarios
 

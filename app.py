@@ -406,7 +406,8 @@ def render_capacity_section() -> None:
             "Performance (%)": (cap_df["performance"] * 100.0).round(1),
             "Quality (%)": (cap_df["quality"] * 100.0).round(1),
             "Effective Capacity (u/hr)": cap_df["effective_capacity"].round(2),
-            "Actual Throughput (u/hr)": cap_df["actual_throughput"].round(2),
+            "Gross Throughput (u/hr)": cap_df["gross_throughput"].round(2),
+            "Good Throughput (u/hr)": cap_df["good_throughput"].round(2),
             "Utilization (%)": cap_df["utilization"].round(1),
             "Good Units": cap_df["good_units"],
             "Starvation Loss (Equivalent Minutes)": cap_df["starvation_loss_equiv_min"].round(1),
@@ -421,11 +422,12 @@ def render_capacity_section() -> None:
             data=[
                 go.Bar(name="Rated Capacity", x=cap_df["stage"], y=cap_df["rated_capacity"]),
                 go.Bar(name="Effective Capacity", x=cap_df["stage"], y=cap_df["effective_capacity"]),
-                go.Bar(name="Actual Throughput", x=cap_df["stage"], y=cap_df["actual_throughput"]),
+                go.Bar(name="Good Throughput", x=cap_df["stage"], y=cap_df["good_throughput"]),
+                go.Bar(name="Gross Throughput", x=cap_df["stage"], y=cap_df["gross_throughput"]),
             ]
         )
         fig_cap.update_layout(
-            title="Capacity vs. Actual Throughput (units/hr)",
+            title="Capacity vs. Throughput (units/hr)",
             barmode="group",
             height=360,
             margin=dict(l=20, r=20, t=45, b=20),
