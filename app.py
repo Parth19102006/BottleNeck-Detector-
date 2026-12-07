@@ -8,7 +8,7 @@ import streamlit as st
 
 from src.capacity import calculate_capacity
 from src.detection import detect_bottleneck
-from src.economics import FinancialInputs, estimate_financial_impact
+from src.economics import SUPPORTED_CURRENCIES, FinancialInputs, estimate_financial_impact
 from src.fixes import recommend_fixes
 from src.generator import SCENARIOS
 from src.rootcause import analyze_root_cause
@@ -898,12 +898,12 @@ def render_simulation_section() -> None:
     default_assump = get_default_assumption(selected_rec.fix_id)
 
     st.markdown("**Intervention & Financial Assumptions**")
-    col_a, col_f1, col_f2, col_f3, col_f4 = st.columns(5, gap="small")
+    col_a, col_cur, col_f1, col_f2 = st.columns(4, gap="small")
     with col_a:
         if default_assump.parameter_name == "additional_machines":
             assump_val = float(
                 st.number_input(
-                    f"Additional machines",
+                    "Additional machines",
                     min_value=0,
                     max_value=10,
                     value=int(default_assump.value),
@@ -929,21 +929,50 @@ def render_simulation_section() -> None:
                 step=5.0,
                 key=f"sim_val_{selected_rec.fix_id}",
             )
+    with col_cur:
+        currency = st.selectbox(
+            "Currency",
+            options=list(SUPPORTED_CURRENCIES.keys()),
+            index=0,
+            key="fin_currency",
+        )
+        sym = SUPPORTED_CURRENCIES[currency]
     with col_f1:
         margin = st.number_input(
-            "Margin ($/unit)", min_value=0.5, value=25.0, step=5.0, key="fin_margin"
+            f"Contribution Margin ({sym}/unit)",
+            value=25.0,
+            step=5.0,
+            key="fin_margin",
         )
     with col_f2:
         op_hours = st.number_input(
-            "Hours / Year", min_value=100.0, value=4000.0, step=250.0, key="fin_hours"
+            "Operating Hours / Year",
+            min_value=100.0,
+            value=4000.0,
+            step=250.0,
+            key="fin_hours",
         )
-    with col_f3:
+
+    col_c1_in, col_c2_in, col_c3_in = st.columns(3, gap="small")
+    with col_c1_in:
         impl_cost = st.number_input(
-            "Impl. Cost ($)", min_value=0.0, value=40000.0, step=5000.0, key="fin_cost"
+            f"One-Time Implementation Cost ({sym})",
+            min_value=0.0,
+            value=40000.0,
+            step=5000.0,
+            key="fin_cost",
         )
-    with col_f4:
+    with col_c2_in:
+        annual_op_cost = st.number_input(
+            f"Annual Recurring Operating Cost ({sym}/yr)",
+            min_value=0.0,
+            value=0.0,
+            step=1000.0,
+            key="fin_annual_op_cost",
+        )
+    with col_c3_in:
         realization = st.number_input(
-            "Realization (0-1)",
+            "Realization Factor (0-1)",
             min_value=0.1,
             max_value=1.0,
             value=0.85,
@@ -972,7 +1001,9 @@ def render_simulation_section() -> None:
             contribution_margin_per_unit=margin,
             operating_hours_per_year=op_hours,
             implementation_cost=impl_cost,
+            annual_operating_cost=annual_op_cost,
             realization_factor=realization,
+            currency=currency,
         ),
     )
 
@@ -1005,14 +1036,21 @@ def render_simulation_section() -> None:
     )
 
     if fin_res.is_quantifiable:
-        f1, f2, f3, f4 = st.columns(4, gap="medium")
+        f1, f2, f3, f4, f5 = st.columns(5, gap="small")
         f1.metric("Annual Additional Units", f"{fin_res.annual_additional_units:,.0f}")
-        f2.metric("Annual Net Benefit", f"${fin_res.annual_net_benefit:,.0f}")
+        f2.metric(
+            f"Annual Contribution Benefit ({currency})",
+            f"{sym}{fin_res.annual_contribution_benefit:,.0f}",
+        )
         f3.metric(
-            "Estimated 1st-Year ROI",
-            f"{fin_res.roi_pct:.1f}%" if fin_res.roi_pct is not None else "N/A ($0 cost)",
+            f"Annual Net Benefit ({currency})",
+            f"{sym}{fin_res.annual_net_benefit:,.0f}",
         )
         f4.metric(
+            "Estimated 1st-Year ROI",
+            f"{fin_res.roi_pct:.1f}%" if fin_res.roi_pct is not None else f"N/A ({sym}0 cost)",
+        )
+        f5.metric(
             "Payback Period",
             f"{fin_res.payback_months:.1f} mo"
             if fin_res.payback_months is not None

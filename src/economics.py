@@ -1,13 +1,16 @@
 """Financial impact and ROI estimation engine for Bottleneck Doctor (Phase 6.2).
 
-Translates Phase 6.1 ``SimulationResult`` capacity-based upper-bound throughput
-gains into conservative financial impact estimates using explicit,
-user-supplied ``FinancialInputs``.
+Translates Phase 6.1 ``SimulationResult`` demand-aware throughput gains into
+conservative financial impact estimates using explicit, user-supplied
+``FinancialInputs``.
 
 Important notes:
 - Financial outputs are scenario estimates contingent on simulation assumptions
   and a user-configurable ``realization_factor`` (default 0.85).
-- When ``SimulationResult.estimated_upper_bound_gain`` is ``None`` (e.g., extra
+- Demand is required to monetize capacity gains: when
+  ``simulation_result.demand_per_hr is None``, financial impact is marked
+  unquantifiable rather than assuming additional capacity equals sellable output.
+- When ``simulation_result.estimated_upper_bound_gain`` is ``None`` (e.g., extra
   shift, workload redistribution, or starvation/blocking flow fixes), financial
   gains are marked unquantifiable rather than fabricated.
 """
@@ -19,6 +22,11 @@ from dataclasses import asdict, dataclass, field
 
 from src.simulator import SimulationResult
 
+SUPPORTED_CURRENCIES: dict[str, str] = {
+    "INR": "₹",
+    "USD": "$",
+}
+
 
 @dataclass(frozen=True)
 class FinancialInputs:
@@ -29,13 +37,11 @@ class FinancialInputs:
     implementation_cost: float
     annual_operating_cost: float = 0.0
     realization_factor: float = 0.85
+    currency: str = "INR"
 
     def __post_init__(self) -> None:
-        if (
-            not math.isfinite(self.contribution_margin_per_unit)
-            or self.contribution_margin_per_unit <= 0.0
-        ):
-            raise ValueError("contribution_margin_per_unit must be finite and > 0.")
+        if not math.isfinite(self.contribution_margin_per_unit):
+            raise ValueError("contribution_margin_per_unit must be finite.")
         if (
             not math.isfinite(self.operating_hours_per_year)
             or self.operating_hours_per_year <= 0.0
@@ -51,6 +57,10 @@ class FinancialInputs:
             or self.realization_factor > 1.0
         ):
             raise ValueError("realization_factor must be finite and in (0, 1].")
+        if self.currency not in SUPPORTED_CURRENCIES:
+            raise ValueError(
+                f"Unsupported currency '{self.currency}'. Choose from {sorted(SUPPORTED_CURRENCIES)}."
+            )
 
 
 @dataclass
@@ -59,11 +69,12 @@ class FinancialResult:
 
     fix_id: str
     recommendation_title: str
+    currency: str
     is_quantifiable: bool
     upper_bound_gain_units_hr: float | None
     realized_gain_units_hr: float | None
     annual_additional_units: float | None
-    annual_gross_benefit: float | None
+    annual_contribution_benefit: float | None
     annual_net_benefit: float | None
     implementation_cost: float
     annual_operating_cost: float
@@ -95,7 +106,30 @@ def estimate_financial_impact(
         raise TypeError("inputs must be a FinancialInputs instance.")
 
     warnings: list[str] = list(simulation_result.warnings)
+    sym = SUPPORTED_CURRENCIES[inputs.currency]
     ub_gain = simulation_result.estimated_upper_bound_gain
+
+    if simulation_result.demand_per_hr is None:
+        warnings.append(
+            "Demand information is required to estimate additional sellable production; "
+            "financial impact is marked unavailable."
+        )
+        return FinancialResult(
+            fix_id=simulation_result.fix_id,
+            recommendation_title=simulation_result.recommendation_title,
+            currency=inputs.currency,
+            is_quantifiable=False,
+            upper_bound_gain_units_hr=ub_gain,
+            realized_gain_units_hr=None,
+            annual_additional_units=None,
+            annual_contribution_benefit=None,
+            annual_net_benefit=None,
+            implementation_cost=inputs.implementation_cost,
+            annual_operating_cost=inputs.annual_operating_cost,
+            roi_pct=None,
+            payback_months=None,
+            warnings=warnings,
+        )
 
     if ub_gain is None:
         warnings.append(
@@ -105,11 +139,12 @@ def estimate_financial_impact(
         return FinancialResult(
             fix_id=simulation_result.fix_id,
             recommendation_title=simulation_result.recommendation_title,
+            currency=inputs.currency,
             is_quantifiable=False,
             upper_bound_gain_units_hr=None,
             realized_gain_units_hr=None,
             annual_additional_units=None,
-            annual_gross_benefit=None,
+            annual_contribution_benefit=None,
             annual_net_benefit=None,
             implementation_cost=inputs.implementation_cost,
             annual_operating_cost=inputs.annual_operating_cost,
@@ -120,8 +155,8 @@ def estimate_financial_impact(
 
     realized_gain = ub_gain * inputs.realization_factor
     annual_units = realized_gain * inputs.operating_hours_per_year
-    annual_gross = annual_units * inputs.contribution_margin_per_unit
-    annual_net = annual_gross - inputs.annual_operating_cost
+    annual_contribution = annual_units * inputs.contribution_margin_per_unit
+    annual_net = annual_contribution - inputs.annual_operating_cost
 
     if inputs.implementation_cost > 0.0:
         roi_pct: float | None = (
@@ -129,7 +164,9 @@ def estimate_financial_impact(
         ) * 100.0
     else:
         roi_pct = None
-        warnings.append("Implementation cost is $0; first-year ROI % is undefined.")
+        warnings.append(
+            f"One-time implementation cost is {sym}0; first-year ROI % is undefined."
+        )
 
     if annual_net > 0.0:
         if inputs.implementation_cost == 0.0:
@@ -140,17 +177,18 @@ def estimate_financial_impact(
     else:
         payback_months = None
         warnings.append(
-            "Annual net benefit is <= $0; payback period is not achievable under these inputs."
+            f"Annual net benefit is <= {sym}0; payback period is not achievable under these inputs."
         )
 
     return FinancialResult(
         fix_id=simulation_result.fix_id,
         recommendation_title=simulation_result.recommendation_title,
+        currency=inputs.currency,
         is_quantifiable=True,
         upper_bound_gain_units_hr=ub_gain,
         realized_gain_units_hr=realized_gain,
         annual_additional_units=annual_units,
-        annual_gross_benefit=annual_gross,
+        annual_contribution_benefit=annual_contribution,
         annual_net_benefit=annual_net,
         implementation_cost=inputs.implementation_cost,
         annual_operating_cost=inputs.annual_operating_cost,
