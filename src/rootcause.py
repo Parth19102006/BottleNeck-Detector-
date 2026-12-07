@@ -16,6 +16,7 @@ Important notes:
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 
 import pandas as pd
@@ -25,7 +26,6 @@ from src.detection import BottleneckResult
 from src.schema import validate
 
 MIN_ACTIVE_LOSS_UNITS_HR = 0.5
-MIN_ACTIVE_LOSS_PCT = 5.0
 
 
 @dataclass(frozen=True)
@@ -157,47 +157,44 @@ def _analyze_stage_root_cause(
             )
         )
 
-    if cap.downtime_loss >= MIN_ACTIVE_LOSS_UNITS_HR or downtime_pct >= MIN_ACTIVE_LOSS_PCT:
-        if cap.downtime_loss > 0.0:
-            contributions.append(
-                CauseContribution(
-                    category="Downtime",
-                    impact_units_hr=cap.downtime_loss,
-                    detail=(
-                        f"Downtime loss is {cap.downtime_loss:.2f} u/hr "
-                        f"({downtime_pct:.1f}% of operational loss; "
-                        f"{scheduled_downtime_pct:.1f}% of scheduled time)."
-                    ),
-                )
+    if cap.downtime_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+        contributions.append(
+            CauseContribution(
+                category="Downtime",
+                impact_units_hr=cap.downtime_loss,
+                detail=(
+                    f"Downtime loss is {cap.downtime_loss:.2f} u/hr "
+                    f"({downtime_pct:.1f}% of operational loss; "
+                    f"{scheduled_downtime_pct:.1f}% of scheduled time)."
+                ),
             )
+        )
 
-    if cap.speed_loss >= MIN_ACTIVE_LOSS_UNITS_HR or speed_pct >= MIN_ACTIVE_LOSS_PCT:
-        if cap.speed_loss > 0.0:
-            contributions.append(
-                CauseContribution(
-                    category="Slow Processing",
-                    impact_units_hr=cap.speed_loss,
-                    detail=(
-                        f"Speed loss is {cap.speed_loss:.2f} u/hr "
-                        f"({speed_pct:.1f}% of operational loss; avg cycle "
-                        f"{avg_actual_cycle:.2f}s vs. std {avg_std_cycle:.2f}s)."
-                    ),
-                )
+    if cap.speed_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+        contributions.append(
+            CauseContribution(
+                category="Slow Processing",
+                impact_units_hr=cap.speed_loss,
+                detail=(
+                    f"Speed loss is {cap.speed_loss:.2f} u/hr "
+                    f"({speed_pct:.1f}% of operational loss; avg cycle "
+                    f"{avg_actual_cycle:.2f}s vs. std {avg_std_cycle:.2f}s)."
+                ),
             )
+        )
 
-    if cap.quality_loss >= MIN_ACTIVE_LOSS_UNITS_HR or quality_pct >= MIN_ACTIVE_LOSS_PCT:
-        if cap.quality_loss > 0.0:
-            contributions.append(
-                CauseContribution(
-                    category="Quality Loss",
-                    impact_units_hr=cap.quality_loss,
-                    detail=(
-                        f"Quality loss is {cap.quality_loss:.2f} u/hr "
-                        f"({quality_pct:.1f}% of operational loss; defect rate "
-                        f"{defect_rate_pct:.2f}%)."
-                    ),
-                )
+    if cap.quality_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+        contributions.append(
+            CauseContribution(
+                category="Quality Loss",
+                impact_units_hr=cap.quality_loss,
+                detail=(
+                    f"Quality loss is {cap.quality_loss:.2f} u/hr "
+                    f"({quality_pct:.1f}% of operational loss; defect rate "
+                    f"{defect_rate_pct:.2f}%)."
+                ),
             )
+        )
 
     contributions.sort(key=lambda c: c.impact_units_hr, reverse=True)
 
@@ -296,8 +293,10 @@ def analyze_root_cause(
         raise ValueError("capacity_result must contain at least one StageCapacity.")
     if detection_result is None or not detection_result.primary_bottleneck:
         raise ValueError("detection_result must specify a primary_bottleneck.")
-    if demand_per_hr is not None and demand_per_hr <= 0:
-        raise ValueError("demand_per_hr must be positive when provided.")
+    if demand_per_hr is not None and (
+        not math.isfinite(demand_per_hr) or demand_per_hr <= 0
+    ):
+        raise ValueError("demand_per_hr must be a finite positive number when provided.")
 
     warnings: list[str] = list(detection_result.warnings)
     if demand_per_hr is None:

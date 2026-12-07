@@ -272,3 +272,86 @@ def test_invalid_inputs_raise_errors():
     )
     with pytest.raises(ValueError):
         analyze_root_cause(df, cap, bad_det)
+
+
+def test_tiny_nonzero_downtime_loss_not_classified_as_dominant():
+    """A tiny downtime loss (100% of a <0.5 u/hr total) must return No Significant Loss."""
+    def fn(s_idx, name):
+        if name == "Painting":
+            return {
+                "machines": 1,
+                "rated_rate": 50.0,
+                "downtime_min": 1.0,  # ~0.104 u/hr loss (< 0.5 u/hr)
+                "units_processed": 300,
+                "defects": 0,
+                "queue_end": 10,
+            }
+        return {"machines": 2, "rated_rate": 60.0, "units_processed": 300}
+
+    df = _build_line_df(6, fn)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=None)
+
+    assert rc.primary_analysis.downtime_loss > 0.0
+    assert rc.primary_analysis.downtime_loss < 0.5
+    assert rc.dominant_cause == "No Significant Loss"
+    assert rc.secondary_causes == []
+
+
+def test_tiny_speed_and_quality_losses_below_threshold():
+    """Tiny speed and quality losses (<0.5 u/hr each) must not activate root causes."""
+    def fn(s_idx, name):
+        if name == "Painting":
+            return {
+                "machines": 1,
+                "rated_rate": 50.0,
+                "downtime_min": 1.0,       # ~0.10 u/hr
+                "std_cycle_sec": 60.0,
+                "actual_cycle_sec": 60.3,  # ~0.25 u/hr
+                "units_processed": 300,
+                "defects": 1,              # ~0.17 u/hr
+                "queue_end": 10,
+            }
+        return {"machines": 2, "rated_rate": 60.0, "units_processed": 300}
+
+    df = _build_line_df(6, fn)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=None)
+
+    assert rc.primary_analysis.speed_loss > 0.0
+    assert rc.primary_analysis.quality_loss > 0.0
+    assert rc.dominant_cause == "No Significant Loss"
+
+
+def test_meaningful_loss_still_classified_when_above_threshold():
+    def fn(s_idx, name):
+        if name == "Painting":
+            return {
+                "machines": 1,
+                "rated_rate": 60.0,
+                "downtime_min": 24.0,  # 3.0 u/hr (>= 0.5 u/hr)
+                "units_processed": 400,
+                "defects": 0,
+                "queue_end": 10 + s_idx * 10,
+            }
+        return {"machines": 2, "rated_rate": 60.0, "units_processed": 400}
+
+    df = _build_line_df(6, fn)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=None)
+
+    assert rc.dominant_cause == "Downtime"
+
+
+@pytest.mark.parametrize("bad_demand", [0.0, -5.0, float("nan"), float("inf"), float("-inf")])
+def test_invalid_demand_values_raise_value_error(bad_demand):
+    df = generate_scenario("breakdown", seed=42)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+
+    with pytest.raises(ValueError, match="finite positive"):
+        analyze_root_cause(df, cap, det, demand_per_hr=bad_demand)
+

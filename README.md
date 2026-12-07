@@ -138,8 +138,8 @@ The application consumes a single CSV table with **one row per production stage 
 | `rated_rate` | Float | Rated production speed in units/hour per machine (`> 0`) |
 | `scheduled_min` | Float | Total planned production minutes (`> 0`, `<= 1440`) |
 | `downtime_min` | Float | Breakdown and maintenance minutes (`>= 0`) |
-| `starved_min` | Float | Idle minutes waiting for upstream input (`>= 0`) |
-| `blocked_min` | Float | Idle minutes waiting because downstream buffer is full (`>= 0`) |
+| `starved_min` | Float | Capacity-equivalent lost minutes due to upstream input starvation (`>= 0`, not literal elapsed idle minutes) |
+| `blocked_min` | Float | Capacity-equivalent lost minutes due to downstream buffer blocking (`>= 0`, not literal elapsed idle minutes) |
 | `std_cycle_sec` | Float | Standard cycle time in seconds per unit (`> 0`) |
 | `actual_cycle_sec` | Float | Actual observed cycle time in seconds per unit (`> 0`) |
 | `units_processed` | Integer | Total units processed (good + defective, `>= 0`) |
