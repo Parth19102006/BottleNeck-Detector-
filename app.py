@@ -1,6 +1,7 @@
-"""Bottleneck Doctor - Integrated Streamlit Application (Phases 0-6)."""
+"""Bottleneck Doctor - Integrated Streamlit Application (Phases 0-6 + P7.2 Import)."""
 
 import hashlib
+import io
 from pathlib import Path
 
 import pandas as pd
@@ -12,8 +13,18 @@ from src.detection import BottleneckResult, detect_bottleneck
 from src.economics import SUPPORTED_CURRENCIES, FinancialInputs, estimate_financial_impact
 from src.fixes import RecommendationResult, recommend_fixes
 from src.generator import SCENARIOS
+from src.importer import (
+    SUPPORTED_CYCLE_UNITS,
+    SUPPORTED_DATE_FORMATS,
+    SUPPORTED_TIME_UNITS,
+    VALID_MAPPING_TARGETS,
+    ImportOptions,
+    ImportResult,
+    import_production_data,
+    suggest_column_mapping,
+)
 from src.rootcause import RootCauseResult, analyze_root_cause
-from src.schema import ValidationResult, load_csv
+from src.schema import MAX_ROWS
 from src.simulator import SimulationAssumption, get_default_assumption, simulate_fix
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -295,14 +306,37 @@ def _build_uploaded_dataset_id(filename: str, df: pd.DataFrame) -> str:
     return f"upload_{filename}_{digest}"
 
 
+def import_uploaded_dataframe(
+    raw_df: pd.DataFrame,
+    filename: str,
+    column_mapping: dict[str, str] | None = None,
+    options: ImportOptions | None = None,
+) -> tuple[ImportResult, str]:
+    """Run the P7.2 importer on an uploaded DataFrame and build a content-based dataset ID."""
+    import_res = import_production_data(
+        raw_df,
+        column_mapping=column_mapping,
+        options=options,
+    )
+    if import_res.ok and import_res.data is not None:
+        return import_res, _build_uploaded_dataset_id(filename, import_res.data)
+    return import_res, f"invalid_{filename}"
+
+
 def render_dataset_controls() -> tuple[
     pd.DataFrame | None,
     float | None,
     str,
     str | None,
-    ValidationResult | None,
+    ImportResult | None,
 ]:
     """Single shared dataset and demand selector so all tabs stay synchronized."""
+    df_input: pd.DataFrame | None = None
+    demand_per_hr: float | None = None
+    scenario_key: str | None = None
+    import_res: ImportResult | None = None
+    dataset_id = "none"
+
     with st.container(border=True):
         col_src, col_pick, col_dem = st.columns([1.2, 2.0, 1.5], gap="medium")
         with col_src:
@@ -312,12 +346,6 @@ def render_dataset_controls() -> tuple[
                 horizontal=True,
                 key="global_source_mode",
             )
-
-        df_input: pd.DataFrame | None = None
-        demand_per_hr: float | None = None
-        scenario_key: str | None = None
-        validation_res: ValidationResult | None = None
-        dataset_id = "none"
 
         if source_mode == "Preloaded Scenario":
             with col_pick:
@@ -341,7 +369,7 @@ def render_dataset_controls() -> tuple[
                     "Upload Production CSV",
                     type=["csv"],
                     key="global_csv_uploader",
-                    help="One row per production stage per shift. Download template in the Data tab.",
+                    help="Supports canonical and external factory CSVs. Configure mapping below if needed.",
                 )
             with col_dem:
                 provide_demand = st.checkbox(
@@ -358,22 +386,118 @@ def render_dataset_controls() -> tuple[
                         key="global_demand_input",
                     )
             if uploaded_file is not None:
-                validation_res = load_csv(uploaded_file)
-                if validation_res.ok and validation_res.data is not None:
-                    df_input = validation_res.data
-                    dataset_id = _build_uploaded_dataset_id(uploaded_file.name, df_input)
-                else:
-                    dataset_id = f"invalid_{uploaded_file.name}"
+                raw_bytes = uploaded_file.getvalue()
+                file_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
+                raw_df: pd.DataFrame | None = None
+                try:
+                    raw_df = pd.read_csv(
+                        io.BytesIO(raw_bytes),
+                        dtype=str,
+                        skipinitialspace=True,
+                        encoding="utf-8-sig",
+                        nrows=MAX_ROWS + 1,
+                    )
+                except pd.errors.EmptyDataError:
+                    import_res = ImportResult(ok=False, errors=["The file is empty."])
+                except UnicodeDecodeError:
+                    import_res = ImportResult(
+                        ok=False,
+                        errors=["The file is not valid UTF-8 text. Save it as 'CSV UTF-8'."],
+                    )
+                except (pd.errors.ParserError, ValueError, OSError) as exc:
+                    import_res = ImportResult(
+                        ok=False,
+                        errors=[f"Could not read the file as CSV: {exc}"],
+                    )
 
-    return df_input, demand_per_hr, dataset_id, scenario_key, validation_res
+                if raw_df is not None:
+                    suggestion = suggest_column_mapping(raw_df.columns)
+                    has_ambiguity = bool(suggestion.ambiguous_targets)
+                    with st.expander(
+                        "Column Mapping, Date Format & Unit Options",
+                        expanded=has_ambiguity,
+                    ):
+                        if has_ambiguity:
+                            for tgt, srcs in suggestion.ambiguous_targets.items():
+                                st.warning(
+                                    f"Ambiguous columns for '{tgt}': {srcs}. "
+                                    "Select which source column to map below."
+                                )
+
+                        c_dt, c_dw, c_sc, c_cy = st.columns(4, gap="small")
+                        with c_dt:
+                            date_fmt = st.selectbox(
+                                "Date Format",
+                                options=list(SUPPORTED_DATE_FORMATS),
+                                index=0,
+                                key=f"imp_date_{file_hash}",
+                            )
+                        with c_dw:
+                            down_unit = st.selectbox(
+                                "Downtime Unit",
+                                options=list(SUPPORTED_TIME_UNITS),
+                                index=0,
+                                key=f"imp_down_{file_hash}",
+                            )
+                        with c_sc:
+                            sched_unit = st.selectbox(
+                                "Scheduled Time Unit",
+                                options=list(SUPPORTED_TIME_UNITS),
+                                index=0,
+                                key=f"imp_sched_{file_hash}",
+                            )
+                        with c_cy:
+                            cyc_unit = st.selectbox(
+                                "Cycle Time Unit",
+                                options=list(SUPPORTED_CYCLE_UNITS),
+                                index=0,
+                                key=f"imp_cyc_{file_hash}",
+                            )
+
+                        target_options = ["(Ignore)"] + sorted(VALID_MAPPING_TARGETS)
+                        explicit_mapping: dict[str, str] = {}
+                        map_cols = st.columns(3, gap="small")
+                        for idx, src_col in enumerate(raw_df.columns):
+                            default_tgt = suggestion.suggested_mapping.get(str(src_col), "(Ignore)")
+                            default_idx = (
+                                target_options.index(default_tgt)
+                                if default_tgt in target_options
+                                else 0
+                            )
+                            with map_cols[idx % 3]:
+                                chosen = st.selectbox(
+                                    f"{src_col}",
+                                    options=target_options,
+                                    index=default_idx,
+                                    key=f"imp_map_{file_hash}_{idx}",
+                                )
+                            if chosen != "(Ignore)":
+                                explicit_mapping[str(src_col)] = chosen
+
+                    options = ImportOptions(
+                        date_format=date_fmt,
+                        downtime_unit=down_unit,
+                        scheduled_unit=sched_unit,
+                        cycle_time_unit=cyc_unit,
+                    )
+                    import_res, dataset_id = import_uploaded_dataframe(
+                        raw_df,
+                        uploaded_file.name,
+                        column_mapping=explicit_mapping,
+                        options=options,
+                    )
+                    if import_res.ok and import_res.data is not None:
+                        df_input = import_res.data
+
+    return df_input, demand_per_hr, dataset_id, scenario_key, import_res
 
 
 def render_data_section(
     df_input: pd.DataFrame | None,
     scenario_key: str | None,
-    validation_res: ValidationResult | None,
+    import_res: ImportResult | None,
 ) -> None:
-    """Render the Data Explorer, template download, and CSV validation status."""
+    """Render the Data Explorer, template download, and import/validation status."""
     st.markdown(
         '<div class="section-heading">Production Data Explorer &amp; Validation</div>',
         unsafe_allow_html=True,
@@ -398,20 +522,32 @@ def render_data_section(
     with col_info:
         if scenario_key is not None:
             st.info(f"**Scenario:** {SCENARIOS[scenario_key].description}")
-        elif validation_res is not None:
-            if validation_res.ok:
-                st.success(f"Validation passed! Loaded {len(validation_res.data)} valid rows.")
-                for warn in validation_res.warnings:
+        elif import_res is not None:
+            if import_res.ok:
+                st.success(f"Import & validation passed! Loaded {len(import_res.data)} canonical rows.")
+                if import_res.conversions_applied:
+                    st.markdown("**Conversions applied:** " + "; ".join(import_res.conversions_applied))
+                for warn in import_res.warnings:
                     st.warning(warn)
             else:
-                st.error("Validation failed. Please fix the following issues:")
-                for err in validation_res.errors:
+                st.error("Import / validation failed. Please fix the following issues:")
+                for err in import_res.errors:
                     st.markdown(f"- {err}")
         else:
             st.info("Upload a production CSV file in the data bar above, or switch to a preloaded scenario.")
 
+    if import_res is not None and import_res.applied_mapping:
+        with st.expander("Applied Column Mapping", expanded=False):
+            map_df = pd.DataFrame(
+                [
+                    {"Source Column": k, "Canonical Target": v}
+                    for k, v in import_res.applied_mapping.items()
+                ]
+            )
+            st.dataframe(map_df, use_container_width=True, hide_index=True)
+
     if df_input is not None:
-        st.write(f"Showing preview ({len(df_input)} rows, {len(df_input.columns)} columns):")
+        st.write(f"Showing canonical preview ({len(df_input)} rows, {len(df_input.columns)} columns):")
         st.dataframe(df_input.head(20), use_container_width=True, hide_index=True)
 
 
@@ -909,7 +1045,7 @@ def main() -> None:
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    df_input, demand_per_hr, dataset_id, scenario_key, validation_res = render_dataset_controls()
+    df_input, demand_per_hr, dataset_id, scenario_key, import_res = render_dataset_controls()
 
     cap_result: LineCapacityResult | None = None
     det_result: BottleneckResult | None = None
@@ -950,7 +1086,7 @@ def main() -> None:
         render_production_line_concept()
 
     with tab_data:
-        render_data_section(df_input, scenario_key, validation_res)
+        render_data_section(df_input, scenario_key, import_res)
 
     with tab_capacity:
         if cap_result is not None:

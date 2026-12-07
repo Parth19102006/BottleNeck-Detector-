@@ -53,6 +53,17 @@ All analytical modules (`schema`, `generator`, `capacity`, `detection`, `rootcau
 
 ---
 
+## External CSV Import & Column Mapping (`src/importer.py`)
+
+When uploading a custom CSV in `app.py`, the importer normalizes factory-specific exports into the canonical schema before running any analysis:
+
+- **Automatic & Manual Column Mapping:** Recognizes common aliases (`Date`/`Work_Date` → `shift_date`, `Shift` → `shift_id`, `Workstation`/`Process` → `stage`, `Position` → `stage_order`, `Machine_Count` → `machines`, `Production_Rate` → `rated_rate`, `Planned_Time` → `scheduled_min`, `Breakdown_Time` → `downtime_min`, `Total_Production` → `units_processed`, `Good_Units` → derived `defects`, `Scrap`/`Rejected_Units` → `defects`, `Standard_Cycle` → `std_cycle_sec`, `Actual_Cycle` → `actual_cycle_sec`, `Queue` → `queue_end`). Users can inspect and override every mapping in the UI; ambiguous matches are flagged and never guessed.
+- **Supported Date Formats:** `auto`, `YYYY-MM-DD`, `DD/MM/YYYY`, `MM/DD/YYYY`, and `timestamp`. Ambiguous slash-separated dates require explicit format selection.
+- **Unit Conversions:** Explicit options for `downtime_min` and `scheduled_min` (`minutes` or `hours`) and cycle times (`seconds` or `minutes`).
+- **Granularity Requirement:** Currently requires **one row per stage per shift**. Machine-level or hourly aggregation is not supported yet; duplicate `(shift_date, shift_id, stage)` rows are rejected clearly.
+
+---
+
 ## Financial Impact & ROI Engine (`src/economics.py`)
 
 `estimate_financial_impact(simulation_result, inputs)` translates quantified, demand-aware throughput gains into conservative annual financial estimates using user-supplied `FinancialInputs` (supporting `INR` by default or `USD` as display/input denominations without currency conversion):
