@@ -44,7 +44,8 @@ class StageRootCause:
     stage: str
     stage_order: int
     rated_capacity: float
-    effective_capacity: float
+    available_capacity: float
+    effective_capacity: float | None
     dominant_cause: str
     secondary_causes: list[str]
     evidence_strength: str  # "High" | "Medium" | "Low"
@@ -255,6 +256,7 @@ def _analyze_stage_root_cause(
         stage=cap.stage,
         stage_order=cap.stage_order,
         rated_capacity=cap.rated_capacity,
+        available_capacity=cap.available_capacity,
         effective_capacity=cap.effective_capacity,
         dominant_cause=dominant_cause,
         secondary_causes=secondary_causes,

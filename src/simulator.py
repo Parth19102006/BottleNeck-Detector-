@@ -47,11 +47,13 @@ class StageSimulation:
 
     stage: str
     stage_order: int
-    original_effective_capacity: float
-    simulated_effective_capacity: float
-    capacity_change: float
+    original_effective_capacity: float | None
+    simulated_effective_capacity: float | None
+    capacity_change: float | None
+    original_available_capacity: float
+    simulated_available_capacity: float
     historical_good_throughput: float | None
-    original_utilization: float
+    original_utilization: float | None
 
     def to_dict(self) -> dict[str, object]:
         """Return stage simulation metrics as a plain dictionary."""
@@ -66,9 +68,11 @@ class SimulationResult:
     fix_id: str
     target_stage: str
     assumption: SimulationAssumption
-    original_line_capacity: float
-    simulated_line_capacity: float
-    capacity_gain_units_hr: float
+    original_line_capacity: float | None
+    simulated_line_capacity: float | None
+    capacity_gain_units_hr: float | None
+    original_available_capacity: float
+    simulated_available_capacity: float
     historical_line_good_throughput: float | None
     demand_per_hr: float | None
     estimated_upper_bound_throughput: float | None
@@ -425,50 +429,72 @@ def simulate_fix(
     orig_stages = sorted(capacity_result.stages, key=lambda s: s.stage_order)
     sim_stages = sorted(sim_cap.stages, key=lambda s: s.stage_order)
 
-    orig_constraint_stage = min(orig_stages, key=lambda s: s.effective_capacity)
-    sim_constraint_stage = min(sim_stages, key=lambda s: s.effective_capacity)
+    orig_avail_constraint = min(orig_stages, key=lambda s: s.available_capacity)
+    sim_avail_constraint = min(sim_stages, key=lambda s: s.available_capacity)
+    orig_avail_cap = orig_avail_constraint.available_capacity
+    sim_avail_cap = sim_avail_constraint.available_capacity
 
-    orig_line_cap = orig_constraint_stage.effective_capacity
-    sim_line_cap = sim_constraint_stage.effective_capacity
-    capacity_gain = sim_line_cap - orig_line_cap
+    all_eff_measured = all(
+        o.effective_capacity is not None and s.effective_capacity is not None
+        for o, s in zip(orig_stages, sim_stages)
+    )
 
     historical_good_tp = orig_stages[-1].good_throughput
-
     est_ub_tp: float | None = None
     est_ub_gain: float | None = None
     est_pct_imp: float | None = None
 
-    if hourly_estimate_supported:
-        if demand_per_hr is not None:
-            orig_achievable = min(orig_line_cap, demand_per_hr)
-            est_ub_tp = min(sim_line_cap, demand_per_hr)
-            est_ub_gain = est_ub_tp - orig_achievable
-            est_pct_imp = (
-                (est_ub_gain / orig_achievable) * 100.0 if orig_achievable > 0.0 else 0.0
-            )
-            if sim_line_cap > demand_per_hr:
-                warnings.append(
-                    f"Simulated line capacity ({sim_line_cap:.2f} u/hr) exceeds demand "
-                    f"({demand_per_hr:.2f} u/hr); upper-bound throughput estimate is capped by demand."
-                )
-        else:
-            est_ub_tp = sim_line_cap
-            est_ub_gain = capacity_gain
-            est_pct_imp = (capacity_gain / orig_line_cap) * 100.0 if orig_line_cap > 0.0 else 0.0
-            warnings.append(
-                "Demand was not supplied; upper-bound throughput reflects capacity alone "
-                "and does not guarantee market demand or downstream consumption."
-            )
+    if all_eff_measured:
+        orig_constraint_stage = min(orig_stages, key=lambda s: s.effective_capacity or 0.0)
+        sim_constraint_stage = min(sim_stages, key=lambda s: s.effective_capacity or 0.0)
+        orig_line_cap: float | None = orig_constraint_stage.effective_capacity
+        sim_line_cap: float | None = sim_constraint_stage.effective_capacity
+        assert orig_line_cap is not None and sim_line_cap is not None
+        capacity_gain: float | None = sim_line_cap - orig_line_cap
 
-        if capacity_gain == 0.0 and not any("flow idle signals" in w for w in warnings):
-            warnings.append(
-                "Line capacity did not increase (improving a non-bottleneck stage or a "
-                "zero-impact assumption does not raise serial line capacity)."
-            )
-        elif capacity_gain < 0.0:
-            warnings.append(
-                f"Simulated line capacity decreased by {abs(capacity_gain):.2f} u/hr."
-            )
+        if hourly_estimate_supported:
+            if demand_per_hr is not None:
+                orig_achievable = min(orig_line_cap, demand_per_hr)
+                est_ub_tp = min(sim_line_cap, demand_per_hr)
+                est_ub_gain = est_ub_tp - orig_achievable
+                est_pct_imp = (
+                    (est_ub_gain / orig_achievable) * 100.0 if orig_achievable > 0.0 else 0.0
+                )
+                if sim_line_cap > demand_per_hr:
+                    warnings.append(
+                        f"Simulated line capacity ({sim_line_cap:.2f} u/hr) exceeds demand "
+                        f"({demand_per_hr:.2f} u/hr); upper-bound throughput estimate is capped by demand."
+                    )
+            else:
+                est_ub_tp = sim_line_cap
+                est_ub_gain = capacity_gain
+                est_pct_imp = (
+                    (capacity_gain / orig_line_cap) * 100.0 if orig_line_cap > 0.0 else 0.0
+                )
+                warnings.append(
+                    "Demand was not supplied; upper-bound throughput reflects capacity alone "
+                    "and does not guarantee market demand or downstream consumption."
+                )
+
+            if capacity_gain == 0.0 and not any("flow idle signals" in w for w in warnings):
+                warnings.append(
+                    "Line capacity did not increase (improving a non-bottleneck stage or a "
+                    "zero-impact assumption does not raise serial line capacity)."
+                )
+            elif capacity_gain < 0.0:
+                warnings.append(
+                    f"Simulated line capacity decreased by {abs(capacity_gain):.2f} u/hr."
+                )
+    else:
+        orig_constraint_stage = orig_avail_constraint
+        sim_constraint_stage = sim_avail_constraint
+        orig_line_cap = None
+        sim_line_cap = None
+        capacity_gain = None
+        warnings.append(
+            "Full effective capacity is unavailable because cycle-time or defect data is missing; "
+            "quantified throughput and financial estimates are unavailable."
+        )
 
     orig_diag_bn = detection_result.primary_bottleneck
     sim_diag_bn = sim_det.primary_bottleneck or orig_diag_bn
@@ -479,7 +505,13 @@ def simulate_fix(
             stage_order=o.stage_order,
             original_effective_capacity=o.effective_capacity,
             simulated_effective_capacity=s.effective_capacity,
-            capacity_change=s.effective_capacity - o.effective_capacity,
+            capacity_change=(
+                (s.effective_capacity - o.effective_capacity)
+                if (o.effective_capacity is not None and s.effective_capacity is not None)
+                else None
+            ),
+            original_available_capacity=o.available_capacity,
+            simulated_available_capacity=s.available_capacity,
             historical_good_throughput=o.good_throughput,
             original_utilization=o.utilization,
         )
@@ -496,6 +528,8 @@ def simulate_fix(
         original_line_capacity=orig_line_cap,
         simulated_line_capacity=sim_line_cap,
         capacity_gain_units_hr=capacity_gain,
+        original_available_capacity=orig_avail_cap,
+        simulated_available_capacity=sim_avail_cap,
         historical_line_good_throughput=historical_good_tp,
         demand_per_hr=demand_per_hr,
         estimated_upper_bound_throughput=est_ub_tp,

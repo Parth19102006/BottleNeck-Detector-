@@ -216,7 +216,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Integrated Analytics · Phases 0–6</span>
+            <span>Integrated Analytics · Phases 0–7</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -603,13 +603,20 @@ def render_capacity_section(cap_result: LineCapacityResult) -> None:
                 round(v * 100.0, 1) if pd.notna(v) else "Unavailable"
                 for v in cap_df["quality"]
             ],
-            "Effective Capacity (u/hr)": cap_df["effective_capacity"].round(2),
+            "Effective Capacity (u/hr)": [
+                round(v, 2) if pd.notna(v) else "Unavailable"
+                for v in cap_df["effective_capacity"]
+            ],
+            "Available Capacity (u/hr)": cap_df["available_capacity"].round(2),
             "Gross Throughput (u/hr)": cap_df["gross_throughput"].round(2),
             "Good Throughput (u/hr)": [
                 round(v, 2) if pd.notna(v) else "Unavailable"
                 for v in cap_df["good_throughput"]
             ],
-            "Utilization (%)": cap_df["utilization"].round(1),
+            "Utilization (%)": [
+                round(v, 1) if pd.notna(v) else "Unavailable"
+                for v in cap_df["utilization"]
+            ],
             "Good Units": [
                 int(v) if pd.notna(v) else "Unavailable"
                 for v in cap_df["good_units"]
@@ -630,12 +637,16 @@ def render_capacity_section(cap_result: LineCapacityResult) -> None:
     with col_c1:
         cap_bars = [
             go.Bar(name="Rated Capacity", x=cap_df["stage"], y=cap_df["rated_capacity"]),
-            go.Bar(name="Effective Capacity", x=cap_df["stage"], y=cap_df["effective_capacity"]),
+            go.Bar(name="Available Capacity", x=cap_df["stage"], y=cap_df["available_capacity"]),
             go.Bar(name="Gross Throughput", x=cap_df["stage"], y=cap_df["gross_throughput"]),
         ]
-        if cap_df["good_throughput"].notna().all():
+        if cap_df["effective_capacity"].notna().all():
             cap_bars.insert(
                 2,
+                go.Bar(name="Effective Capacity", x=cap_df["stage"], y=cap_df["effective_capacity"]),
+            )
+        if cap_df["good_throughput"].notna().all():
+            cap_bars.append(
                 go.Bar(name="Good Throughput", x=cap_df["stage"], y=cap_df["good_throughput"]),
             )
         fig_cap = go.Figure(data=cap_bars)
@@ -683,12 +694,16 @@ def render_detection_section(det_result: BottleneckResult) -> None:
     m1, m2, m3, m4 = st.columns(4, gap="medium")
     m1.metric("Primary Bottleneck", det_result.primary_bottleneck or "Undetermined")
     m2.metric(
-        "Effective Capacity",
-        f"{det_result.effective_capacity:.2f} u/hr" if det_result.effective_capacity is not None else "—",
+        det_result.capacity_basis,
+        f"{det_result.effective_capacity:.2f} u/hr"
+        if det_result.effective_capacity is not None
+        else f"{det_result.get_stage(det_result.primary_bottleneck).available_capacity:.2f} u/hr"
+        if det_result.primary_bottleneck and det_result.get_stage(det_result.primary_bottleneck)
+        else "—",
     )
     m3.metric(
         "Utilization",
-        f"{det_result.utilization:.1f}%" if det_result.utilization is not None else "—",
+        f"{det_result.utilization:.1f}%" if det_result.utilization is not None else "Unavailable",
     )
     m4.metric(
         "Finding / Confidence",
@@ -725,8 +740,15 @@ def render_detection_section(det_result: BottleneckResult) -> None:
         {
             "Order": det_df["stage_order"],
             "Stage": det_df["stage"],
-            "Effective Cap (u/hr)": det_df["effective_capacity"].round(2),
-            "Utilization (%)": det_df["utilization"].round(1),
+            "Effective Cap (u/hr)": [
+                round(v, 2) if pd.notna(v) else "Unavailable"
+                for v in det_df["effective_capacity"]
+            ],
+            "Available Cap (u/hr)": det_df["available_capacity"].round(2),
+            "Utilization (%)": [
+                round(v, 1) if pd.notna(v) else "Unavailable"
+                for v in det_df["utilization"]
+            ],
             "Queue Trend": det_df["queue_trend_direction"],
             "Queue Slope (u/shift)": [
                 round(v, 2) if pd.notna(v) else "Unavailable"
@@ -808,12 +830,15 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
     with col_c2:
         if rc_result.demand_available and rc_result.demand_per_hr is not None:
             rc_df = rc_result.to_dataframe()
-            fig_dem = go.Figure(
-                data=[
-                    go.Bar(name="Rated Capacity", x=rc_df["stage"], y=rc_df["rated_capacity"]),
-                    go.Bar(name="Effective Capacity", x=rc_df["stage"], y=rc_df["effective_capacity"]),
-                ]
-            )
+            dem_bars = [
+                go.Bar(name="Rated Capacity", x=rc_df["stage"], y=rc_df["rated_capacity"]),
+                go.Bar(name="Available Capacity", x=rc_df["stage"], y=rc_df["available_capacity"]),
+            ]
+            if rc_df["effective_capacity"].notna().all():
+                dem_bars.append(
+                    go.Bar(name="Effective Capacity", x=rc_df["stage"], y=rc_df["effective_capacity"])
+                )
+            fig_dem = go.Figure(data=dem_bars)
             fig_dem.add_hline(
                 y=rc_result.demand_per_hr,
                 line_dash="dash",
@@ -1022,11 +1047,19 @@ def render_simulation_section(
         st.warning(warn)
 
     c1, c2, c3, c4 = st.columns(4, gap="medium")
-    c1.metric(
-        "Line Capacity",
-        f"{sim_res.simulated_line_capacity:.2f} u/hr",
-        delta=f"{sim_res.capacity_gain_units_hr:+.2f} u/hr",
-    )
+    if sim_res.simulated_line_capacity is not None and sim_res.capacity_gain_units_hr is not None:
+        c1.metric(
+            "Line Effective Capacity",
+            f"{sim_res.simulated_line_capacity:.2f} u/hr",
+            delta=f"{sim_res.capacity_gain_units_hr:+.2f} u/hr",
+        )
+    else:
+        avail_delta = sim_res.simulated_available_capacity - sim_res.original_available_capacity
+        c1.metric(
+            "Line Available Capacity (Partial)",
+            f"{sim_res.simulated_available_capacity:.2f} u/hr",
+            delta=f"{avail_delta:+.2f} u/hr",
+        )
     if sim_res.estimated_upper_bound_throughput is not None:
         c2.metric(
             "Upper-Bound Throughput",
@@ -1069,22 +1102,23 @@ def render_simulation_section(
         )
 
     sim_df = sim_res.to_dataframe()
+    if sim_df["simulated_effective_capacity"].notna().all():
+        orig_y = sim_df["original_effective_capacity"]
+        sim_y = sim_df["simulated_effective_capacity"]
+        chart_title = "Stage Effective Capacity: Original vs. Simulated (units/hr)"
+    else:
+        orig_y = sim_df["original_available_capacity"]
+        sim_y = sim_df["simulated_available_capacity"]
+        chart_title = "Stage Available Capacity (Partial): Original vs. Simulated (units/hr)"
+
     fig_sim = go.Figure(
         data=[
-            go.Bar(
-                name="Original Effective Capacity",
-                x=sim_df["stage"],
-                y=sim_df["original_effective_capacity"],
-            ),
-            go.Bar(
-                name="Simulated Effective Capacity",
-                x=sim_df["stage"],
-                y=sim_df["simulated_effective_capacity"],
-            ),
+            go.Bar(name="Original Capacity", x=sim_df["stage"], y=orig_y),
+            go.Bar(name="Simulated Capacity", x=sim_df["stage"], y=sim_y),
         ]
     )
     fig_sim.update_layout(
-        title="Stage Effective Capacity: Original vs. Simulated (units/hr)",
+        title=chart_title,
         barmode="group",
         height=360,
         margin=dict(l=20, r=20, t=45, b=20),

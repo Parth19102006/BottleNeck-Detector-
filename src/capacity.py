@@ -39,12 +39,14 @@ class StageCapacity:
     rated_rate: float
     rated_capacity: float
     availability: float
+    available_capacity: float
     performance: float | None
     quality: float | None
-    effective_capacity: float
+    effective_capacity: float | None
+    effective_capacity_measured: bool
     gross_throughput: float
     good_throughput: float | None
-    utilization: float
+    utilization: float | None
     total_scheduled_hours: float
     total_units_processed: int
     total_defects: int | None
@@ -53,7 +55,7 @@ class StageCapacity:
     downtime_loss: float
     speed_loss: float | None
     quality_loss: float | None
-    total_loss: float
+    total_loss: float | None
     total_downtime_min: float
     starvation_loss_equiv_min: float | None
     blocking_loss_equiv_min: float | None
@@ -146,12 +148,13 @@ def _compute_stage_capacity(
         shift_qual = pd.Series(1.0, index=stage_df.index, dtype=float)
 
     shift_eff_cap = shift_rated_cap * shift_avail * shift_perf * shift_qual
+    shift_avail_cap = shift_rated_cap * shift_avail
     shift_downtime_loss = shift_rated_cap * (1.0 - shift_avail)
     shift_speed_loss = shift_rated_cap * shift_avail * (1.0 - shift_perf)
     shift_quality_loss = shift_rated_cap * shift_avail * shift_perf * (1.0 - shift_qual)
 
     rated_capacity = float((shift_rated_cap * scheduled_hours).sum() / total_scheduled_hours)
-    effective_capacity = float((shift_eff_cap * scheduled_hours).sum() / total_scheduled_hours)
+    available_capacity = float((shift_avail_cap * scheduled_hours).sum() / total_scheduled_hours)
     downtime_loss = float((shift_downtime_loss * scheduled_hours).sum() / total_scheduled_hours)
     speed_loss: float | None = (
         float((shift_speed_loss * scheduled_hours).sum() / total_scheduled_hours)
@@ -163,7 +166,16 @@ def _compute_stage_capacity(
         if profile.has_defects
         else None
     )
-    total_loss = rated_capacity - effective_capacity
+
+    effective_capacity_measured = profile.has_cycle_times and profile.has_defects
+    if effective_capacity_measured:
+        effective_capacity: float | None = float(
+            (shift_eff_cap * scheduled_hours).sum() / total_scheduled_hours
+        )
+        total_loss: float | None = rated_capacity - effective_capacity
+    else:
+        effective_capacity = None
+        total_loss = None
 
     availability = float(
         max(0.0, min(1.0, (total_scheduled_min - total_downtime_min) / total_scheduled_min))
@@ -199,21 +211,22 @@ def _compute_stage_capacity(
             )
         good_throughput = float(good_units / total_scheduled_hours)
 
-    throughput_for_util = good_throughput if good_throughput is not None else gross_throughput
-    if effective_capacity > 0.0:
-        utilization = float((throughput_for_util / effective_capacity) * 100.0)
-        if utilization > 100.0:
-            warnings.append(
-                f"Stage '{stage_name}' utilization is {utilization:.1f}% (>100%), "
-                "which may reflect cycle-time or aggregation differences."
-            )
-    else:
-        utilization = 0.0
-        if total_units > 0:
-            warnings.append(
-                f"Stage '{stage_name}' has zero effective capacity despite processing "
-                f"{total_units} units; utilization set to 0.0%."
-            )
+    utilization: float | None = None
+    if effective_capacity is not None and good_throughput is not None:
+        if effective_capacity > 0.0:
+            utilization = float((good_throughput / effective_capacity) * 100.0)
+            if utilization > 100.0:
+                warnings.append(
+                    f"Stage '{stage_name}' utilization is {utilization:.1f}% (>100%), "
+                    "which may reflect cycle-time or aggregation differences."
+                )
+        else:
+            utilization = 0.0
+            if total_units > 0:
+                warnings.append(
+                    f"Stage '{stage_name}' has zero effective capacity despite processing "
+                    f"{total_units} units; utilization set to 0.0%."
+                )
 
     starvation_loss_equiv_min = (
         float(stage_df["starved_min"].sum()) if profile.has_starvation else None
@@ -233,9 +246,11 @@ def _compute_stage_capacity(
         rated_rate=rated_rate,
         rated_capacity=rated_capacity,
         availability=availability,
+        available_capacity=available_capacity,
         performance=performance,
         quality=quality,
         effective_capacity=effective_capacity,
+        effective_capacity_measured=effective_capacity_measured,
         gross_throughput=gross_throughput,
         good_throughput=good_throughput,
         utilization=utilization,
@@ -269,8 +284,13 @@ def calculate_capacity(df: pd.DataFrame) -> LineCapacityResult:
         )
     if not profile.has_defects:
         warnings.append(
-            "Defects column is unavailable; Quality, Good Throughput, and Quality Loss are marked "
-            "unavailable (utilization uses Gross Throughput)."
+            "Defects column is unavailable; Quality, Good Throughput, and Quality Loss are marked unavailable."
+        )
+    if not (profile.has_cycle_times and profile.has_defects):
+        warnings.append(
+            "Full Effective Capacity, Utilization, and Total Loss are unavailable without both "
+            "cycle-time and defect measurements; Available Capacity (Rated x Availability) is "
+            "provided as a partial capacity reference."
         )
 
     stage_groups = sorted(

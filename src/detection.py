@@ -56,10 +56,11 @@ class StageDetection:
 
     stage: str
     stage_order: int
-    effective_capacity: float
+    effective_capacity: float | None
+    available_capacity: float
     good_throughput: float | None
-    utilization: float
-    utilization_evidence: str  # "strong" | "moderate" | "weak"
+    utilization: float | None
+    utilization_evidence: str  # "strong" | "moderate" | "weak" | "unavailable"
     total_starvation_equiv_min: float | None
     total_blocking_equiv_min: float | None
     avg_queue_end: float | None
@@ -106,6 +107,7 @@ class BottleneckResult:
     stage_results: list[StageDetection]
     warnings: list[str] = field(default_factory=list)
     finding_tier: str = "Insufficient Evidence"  # "Confirmed" | "Likely" | "Insufficient Evidence"
+    capacity_basis: str = "Effective Capacity"  # "Effective Capacity" | "Available Capacity (Partial)"
 
     def to_dataframe(self) -> pd.DataFrame:
         """Convert stage-level detection results into a DataFrame."""
@@ -189,8 +191,10 @@ def _analyze_queue_trend(queue_values: np.ndarray) -> QueueTrend:
     )
 
 
-def _utilization_evidence_level(utilization: float) -> str:
-    """Classify utilization into strong, moderate, or weak constraint evidence."""
+def _utilization_evidence_level(utilization: float | None) -> str:
+    """Classify utilization into strong, moderate, weak, or unavailable."""
+    if utilization is None:
+        return "unavailable"
     if utilization >= HIGH_UTILIZATION_PCT:
         return "strong"
     if utilization >= MODERATE_UTILIZATION_PCT:
@@ -233,10 +237,21 @@ def detect_bottleneck(
         capacity_result.stages,
         key=lambda s: s.stage_order,
     )
-    lowest_eff_cap = min(s.effective_capacity for s in stages_sorted)
+    all_eff_measured = all(s.effective_capacity is not None for s in stages_sorted)
+    capacity_basis = "Effective Capacity" if all_eff_measured else "Available Capacity (Partial)"
+    cap_values = [
+        (s.effective_capacity if (all_eff_measured and s.effective_capacity is not None) else s.available_capacity)
+        for s in stages_sorted
+    ]
+    lowest_cap = min(cap_values)
 
     stage_results: list[StageDetection] = []
     warnings: list[str] = list(capacity_result.warnings)
+    if not all_eff_measured:
+        warnings.append(
+            "Bottleneck detection is using partial Available Capacity (Rated x Availability) "
+            "because full Effective Capacity is unavailable without cycle-time and defect data."
+        )
     if not has_queue_data:
         warnings.append("queue_end is unavailable; WIP queue-trend evidence cannot be evaluated.")
     if not has_starvation_data:
@@ -308,17 +323,23 @@ def detect_bottleneck(
         # Additive heuristic score (0-100)
         score = 0
         evidence_notes: list[str] = []
+        stage_cap_val = (
+            cap.effective_capacity
+            if (all_eff_measured and cap.effective_capacity is not None)
+            else cap.available_capacity
+        )
 
-        if cap.effective_capacity == lowest_eff_cap:
-            score += 40
+        if stage_cap_val == lowest_cap:
+            score += 40 if all_eff_measured else 25
+            cap_label = "effective capacity" if all_eff_measured else "available capacity (partial)"
             evidence_notes.append(
-                f"Lowest effective capacity in line ({cap.effective_capacity:.2f} u/hr)."
+                f"Lowest {cap_label} in line ({stage_cap_val:.2f} u/hr)."
             )
 
-        if util_level == "strong":
+        if util_level == "strong" and cap.utilization is not None:
             score += 20
             evidence_notes.append(f"High utilization ({cap.utilization:.1f}% >= 90%).")
-        elif util_level == "moderate":
+        elif util_level == "moderate" and cap.utilization is not None:
             score += 10
             evidence_notes.append(f"Moderate utilization ({cap.utilization:.1f}% in 80-90%).")
 
@@ -347,6 +368,7 @@ def detect_bottleneck(
                 stage=cap.stage,
                 stage_order=cap.stage_order,
                 effective_capacity=cap.effective_capacity,
+                available_capacity=cap.available_capacity,
                 good_throughput=cap.good_throughput,
                 utilization=cap.utilization,
                 utilization_evidence=util_level,
@@ -367,9 +389,16 @@ def detect_bottleneck(
 
     possible_victims = [s for s in stage_results if s.is_possible_victim]
 
-    # Candidate selection: start from lowest effective capacity, but downgrade
+    # Candidate selection: start from lowest capacity, but downgrade
     # a victim stage if a non-victim stage has stronger operational constraint evidence.
-    by_capacity = sorted(stage_results, key=lambda s: (s.effective_capacity, -s.score))
+    def _cap_key(s: StageDetection) -> float:
+        return (
+            s.effective_capacity
+            if (all_eff_measured and s.effective_capacity is not None)
+            else s.available_capacity
+        )
+
+    by_capacity = sorted(stage_results, key=lambda s: (_cap_key(s), -s.score))
     initial_candidate = by_capacity[0]
     selected = initial_candidate
     selection_reasons: list[str] = []
@@ -377,21 +406,25 @@ def detect_bottleneck(
     if initial_candidate.is_possible_victim:
         non_victims = [s for s in stage_results if not s.is_possible_victim]
         strong_non_victims = [
-            s for s in non_victims if s.score >= 30 or s.utilization >= MODERATE_UTILIZATION_PCT
+            s
+            for s in non_victims
+            if s.score >= 30
+            or (s.utilization is not None and s.utilization >= MODERATE_UTILIZATION_PCT)
         ]
         if strong_non_victims:
             selected = sorted(
                 strong_non_victims,
-                key=lambda s: (-s.score, s.effective_capacity),
+                key=lambda s: (-s.score, _cap_key(s)),
             )[0]
+            util_str = f"{selected.utilization:.1f}%" if selected.utilization is not None else "unavailable"
             selection_reasons.append(
-                f"'{initial_candidate.stage}' had the lowest effective capacity "
-                f"({initial_candidate.effective_capacity:.2f} u/hr) but was flagged as a "
+                f"'{initial_candidate.stage}' had the lowest capacity "
+                f"({_cap_key(initial_candidate):.2f} u/hr) but was flagged as a "
                 "possible victim stage due to high starvation and weak utilization."
             )
             selection_reasons.append(
                 f"Selected '{selected.stage}' instead based on stronger operational "
-                f"constraint evidence (score {selected.score}/100, utilization {selected.utilization:.1f}%)."
+                f"constraint evidence (score {selected.score}/100, utilization {util_str})."
             )
             warnings.append(
                 f"Lowest-capacity stage '{initial_candidate.stage}' was downgraded as a "
@@ -399,8 +432,8 @@ def detect_bottleneck(
             )
         else:
             selection_reasons.append(
-                f"'{initial_candidate.stage}' has the lowest effective capacity "
-                f"({initial_candidate.effective_capacity:.2f} u/hr) but is flagged as a "
+                f"'{initial_candidate.stage}' has the lowest capacity "
+                f"({_cap_key(initial_candidate):.2f} u/hr) but is flagged as a "
                 "possible victim stage, and no other stage shows strong constraint evidence."
             )
             warnings.append(
@@ -408,52 +441,54 @@ def detect_bottleneck(
                 "starved without a clearly constrained alternative stage."
             )
     else:
+        cap_desc = "effective capacity" if all_eff_measured else "available capacity (partial)"
         selection_reasons.append(
-            f"'{selected.stage}' has the lowest effective capacity in the line "
-            f"({selected.effective_capacity:.2f} u/hr)."
+            f"'{selected.stage}' has the lowest {cap_desc} in the line "
+            f"({_cap_key(selected):.2f} u/hr)."
         )
         if selected.evidence_notes:
             selection_reasons.extend(selected.evidence_notes[1:])
 
     # Evaluate whether evidence is sufficient for a confident call
     non_capacity_evidence = selected.score - (
-        40 if selected.effective_capacity == lowest_eff_cap else 0
+        (40 if all_eff_measured else 25) if _cap_key(selected) == lowest_cap else 0
     )
     has_sufficient_evidence = (
-        not selected.is_possible_victim and selected.score >= 50 and non_capacity_evidence >= 10
+        all_eff_measured
+        and not selected.is_possible_victim
+        and selected.score >= 50
+        and non_capacity_evidence >= 10
     )
     if not has_sufficient_evidence and not any("Insufficient" in w for w in warnings):
         warnings.append(
-            f"Low confidence for '{selected.stage}' (score {selected.score}/100): "
-            "operational evidence is weak or incomplete."
+            f"Limited confidence for '{selected.stage}' (score {selected.score}/100): "
+            "operational evidence is incomplete or weak."
         )
 
-    # Secondary constraints: non-victim stages within 10% of primary effective capacity
-    cap_threshold = selected.effective_capacity * (1.0 + SECONDARY_CONSTRAINT_TOLERANCE)
+    # Secondary constraints: non-victim stages within 10% of primary capacity
+    selected_cap_val = _cap_key(selected)
+    cap_threshold = selected_cap_val * (1.0 + SECONDARY_CONSTRAINT_TOLERANCE)
     secondary_constraints: list[SecondaryConstraint] = []
-    for s in sorted(stage_results, key=lambda x: x.effective_capacity):
-        if s.stage == selected.stage or s.is_possible_victim:
-            continue
-        if (
-            selected.effective_capacity > 0
-            and selected.effective_capacity <= s.effective_capacity <= cap_threshold
-        ):
-            pct_above = (
-                (s.effective_capacity - selected.effective_capacity)
-                / selected.effective_capacity
-                * 100.0
-            )
-            secondary_constraints.append(
-                SecondaryConstraint(
-                    stage=s.stage,
-                    stage_order=s.stage_order,
-                    effective_capacity=s.effective_capacity,
-                    pct_above_primary=pct_above,
-                    utilization=s.utilization,
+    if all_eff_measured:
+        for s in sorted(stage_results, key=_cap_key):
+            if s.stage == selected.stage or s.is_possible_victim:
+                continue
+            s_cap = _cap_key(s)
+            if selected_cap_val > 0 and selected_cap_val <= s_cap <= cap_threshold:
+                pct_above = (s_cap - selected_cap_val) / selected_cap_val * 100.0
+                secondary_constraints.append(
+                    SecondaryConstraint(
+                        stage=s.stage,
+                        stage_order=s.stage_order,
+                        effective_capacity=s_cap,
+                        pct_above_primary=pct_above,
+                        utilization=s.utilization if s.utilization is not None else 0.0,
+                    )
                 )
-            )
 
-    if not has_sufficient_evidence:
+    if not all_eff_measured:
+        finding_tier = "Insufficient Evidence" if selected.score < 50 else "Likely"
+    elif not has_sufficient_evidence:
         finding_tier = "Insufficient Evidence"
     elif selected.score >= 75:
         finding_tier = "Confirmed"
@@ -474,4 +509,5 @@ def detect_bottleneck(
         stage_results=stage_results,
         warnings=warnings,
         finding_tier=finding_tier,
+        capacity_basis=capacity_basis,
     )

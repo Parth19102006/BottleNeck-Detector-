@@ -48,6 +48,11 @@ def test_mandatory_only_dataset_runs_full_pipeline_gracefully():
 
     cap = calculate_capacity(imp.data)
     for stage in cap.stages:
+        assert stage.effective_capacity_measured is False
+        assert stage.effective_capacity is None
+        assert stage.available_capacity > 0.0
+        assert stage.utilization is None
+        assert stage.total_loss is None
         assert stage.performance is None
         assert stage.quality is None
         assert stage.good_throughput is None
@@ -59,12 +64,16 @@ def test_mandatory_only_dataset_runs_full_pipeline_gracefully():
 
     det = detect_bottleneck(imp.data, cap)
     assert det.primary_bottleneck is not None
-    assert det.finding_tier in ("Likely", "Insufficient Evidence")
+    assert det.capacity_basis == "Available Capacity (Partial)"
+    assert det.finding_tier != "Confirmed"
+    assert det.effective_capacity is None
+    assert det.utilization is None
     for s in det.stage_results:
         assert s.queue_trend_direction == "unavailable"
         assert s.queue_trend_slope is None
 
     rc = analyze_root_cause(imp.data, cap, det, demand_per_hr=80.0)
+    assert rc.primary_analysis.effective_capacity is None
     assert rc.primary_analysis.speed_loss is None
     assert rc.primary_analysis.quality_loss is None
 
@@ -73,8 +82,39 @@ def test_mandatory_only_dataset_runs_full_pipeline_gracefully():
 
     if fx.recommendations:
         sim = simulate_fix(imp.data, cap, det, fx.recommendations[0], demand_per_hr=80.0)
+        assert sim.original_line_capacity is None
+        assert sim.simulated_line_capacity is None
+        assert sim.estimated_upper_bound_gain is None
         fin = estimate_financial_impact(sim, FinancialInputs(25.0, 4000.0, 20000.0))
-        assert fin.is_quantifiable is True
+        assert fin.is_quantifiable is False
+        assert fin.annual_net_benefit is None
+
+
+@pytest.mark.parametrize("missing_cols", [["defects"], ["std_cycle_sec", "actual_cycle_sec"]])
+def test_partial_oee_missing_defects_or_cycle_times_never_fabricates_effective_capacity(
+    missing_cols,
+):
+    partial_df = generate_scenario("breakdown", days=3).drop(columns=missing_cols)
+    cap = calculate_capacity(partial_df)
+    det = detect_bottleneck(partial_df, cap)
+    rc = analyze_root_cause(partial_df, cap, det, demand_per_hr=80.0)
+    fx = recommend_fixes(partial_df, cap, det, rc)
+
+    for s in cap.stages:
+        assert s.effective_capacity_measured is False
+        assert s.effective_capacity is None
+        assert s.utilization is None
+        assert s.total_loss is None
+        assert s.available_capacity > 0.0
+
+    assert det.capacity_basis == "Available Capacity (Partial)"
+    assert det.finding_tier != "Confirmed"
+
+    if fx.recommendations:
+        sim = simulate_fix(partial_df, cap, det, fx.recommendations[0], demand_per_hr=80.0)
+        assert sim.simulated_line_capacity is None
+        fin = estimate_financial_impact(sim, FinancialInputs(25.0, 4000.0, 20000.0))
+        assert fin.is_quantifiable is False
 
 
 def test_detection_finding_tiers_confirmed_likely_insufficient():
