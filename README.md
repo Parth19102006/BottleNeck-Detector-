@@ -35,11 +35,38 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 4 — Root Cause Analysis Engine (Under Development)**
+**Phase 5 — Context-Aware Solution Recommendation Engine (Under Development)**
 
-Phase 4 adds `src/rootcause.py`, unit and integration tests (`tests/test_rootcause.py`), and a **Root Cause Analysis** tab in `app.py`. Solution recommendations, what-if simulations, and ROI calculations are planned for subsequent phases.
+Phase 5 adds `src/fixes.py`, unit and integration tests (`tests/test_fixes.py`), and a **Solution Recommendations** tab in `app.py`. What-if simulation, throughput improvement estimation, ROI calculations, and next-bottleneck prediction are planned for Phase 6.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## Solution Recommendation Engine (`src/fixes.py`)
+
+`recommend_fixes(df, capacity_result, detection_result, rootcause_result)` evaluates a structured catalog (`FIX_CATALOG`) against the diagnosed bottleneck and root causes using explainable rules.
+
+### Cause-to-Recommendation Mapping
+
+- **Downtime:** Preventive maintenance scheduling, critical spare-parts planning, maintenance during planned breaks.
+- **Slow Processing:** Tooling inspection/replacement, tooling recalibration, process parameter optimization, operator training.
+- **Quality Loss:** Defect-source investigation, process parameter adjustment, pre-bottleneck quality inspection.
+- **Structural Under-Capacity:** Add machine/parallel workstation, increase operating hours/add shift, outsource or redistribute workload.
+- **Starvation & Blocking (Material Flow):** Upstream material availability, upstream scheduling, buffer policy reviews, downstream capacity, buffer capacity, and production release pacing.
+
+### Applicability Rules & Ranking Methodology
+
+- Recommendations are filtered by actual observed signals: structural capacity fixes require available demand with `rated_capacity < demand_per_hr`; starvation/blocking fixes require `>= 5%` of scheduled time in equivalent lost minutes; negligible-loss diagnoses (`No Significant Loss`) produce no fabricated recommendations.
+- Weak detection or root-cause evidence marks all recommendations as **tentative**.
+- Ranking is deterministic and additive:
+  - **Diagnosis Role:** Dominant Cause (`+60`), Secondary Cause (`+35`), Material Flow (`+20`).
+  - **Evidence Strength:** High (`+25`), Medium (`+15`), Low (`+5`).
+  - **Catalog Priority:** `10 - base_priority` (`+6` to `+9`).
+
+### Limitations & Assumptions
+
+- Phase 5 evaluates diagnostic relevance and explains *why* each action applies; it does **not** quantify throughput gains, financial cost, or ROI (reserved for Phase 6).
 
 ---
 

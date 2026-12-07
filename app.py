@@ -1,4 +1,4 @@
-"""Bottleneck Doctor - Streamlit application (Phase 4: Root Cause Analysis)."""
+"""Bottleneck Doctor - Streamlit application (Phase 5: Solution Recommendations)."""
 
 from pathlib import Path
 
@@ -8,6 +8,7 @@ import streamlit as st
 
 from src.capacity import calculate_capacity
 from src.detection import detect_bottleneck
+from src.fixes import recommend_fixes
 from src.generator import SCENARIOS
 from src.rootcause import analyze_root_cause
 from src.schema import load_csv
@@ -200,7 +201,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Under Development · Phase 4 (Root Cause Analysis)</span>
+            <span>Under Development · Phase 5 (Solution Recommendations)</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -705,13 +706,120 @@ def render_root_cause_section() -> None:
             )
 
 
+def render_recommendations_section() -> None:
+    """Render Phase 5 context-aware solution recommendations."""
+    st.markdown(
+        '<div class="section-heading">Context-Aware Solution Recommendations</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Ranks practical manufacturing interventions based on the detected bottleneck, "
+        "diagnosed root causes, and observed operational evidence."
+    )
+
+    source_mode = st.radio(
+        "Data source",
+        options=["Preloaded Scenario", "Uploaded CSV"],
+        horizontal=True,
+        key="fix_source_mode",
+    )
+
+    df_input: pd.DataFrame | None = None
+    demand_per_hr: float | None = None
+
+    if source_mode == "Preloaded Scenario":
+        scenario_key = st.selectbox(
+            "Select a preloaded scenario",
+            options=list(SCENARIO_FILES.keys()),
+            format_func=lambda k: SCENARIOS[k].title,
+            key="fix_scenario_select",
+        )
+        csv_path = SCENARIO_FILES[scenario_key]
+        if csv_path.exists():
+            df_input = pd.read_csv(csv_path)
+            demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
+    else:
+        col_u, col_d = st.columns([2, 1], gap="medium")
+        with col_u:
+            uploaded = st.file_uploader(
+                "Upload a validated production CSV",
+                type=["csv"],
+                key="fix_uploader",
+            )
+        with col_d:
+            provide_demand = st.checkbox(
+                "Provide demand (units/hr)", value=False, key="fix_has_demand"
+            )
+            if provide_demand:
+                demand_per_hr = st.number_input(
+                    "Target demand (units/hr)",
+                    min_value=1.0,
+                    value=80.0,
+                    step=5.0,
+                    key="fix_demand_input",
+                )
+        if uploaded is not None:
+            res = load_csv(uploaded)
+            if res.ok:
+                df_input = res.data
+            else:
+                st.error("Validation failed:")
+                for err in res.errors:
+                    st.markdown(f"- {err}")
+
+    if df_input is None:
+        return
+
+    cap_result = calculate_capacity(df_input)
+    det_result = detect_bottleneck(df_input, cap_result)
+    rc_result = analyze_root_cause(
+        df_input, cap_result, det_result, demand_per_hr=demand_per_hr
+    )
+    fix_result = recommend_fixes(df_input, cap_result, det_result, rc_result)
+
+    for warn in fix_result.warnings:
+        st.warning(warn)
+
+    m1, m2, m3 = st.columns(3, gap="medium")
+    m1.metric("Detected Bottleneck", fix_result.primary_bottleneck)
+    m2.metric("Dominant Root Cause", fix_result.dominant_cause)
+    m3.metric(
+        "Recommendations",
+        f"{len(fix_result.recommendations)}"
+        + (" (Tentative)" if fix_result.is_tentative else ""),
+    )
+
+    if not fix_result.recommendations:
+        st.info("No actionable recommendations were generated for this dataset.")
+        return
+
+    for rec in fix_result.recommendations:
+        status_tag = "Tentative" if rec.is_tentative else f"{rec.evidence_strength} evidence"
+        with st.container(border=True):
+            st.markdown(
+                f"**#{rec.rank} · {rec.title}** &nbsp;|&nbsp; "
+                f"`{rec.target_stage}` &nbsp;|&nbsp; `{rec.relevance_tier}` &nbsp;|&nbsp; *{status_tag}*"
+            )
+            st.markdown(f"- **Why suggested:** {rec.why_suggested}")
+            st.markdown(f"- **Supporting signal:** {rec.supporting_signal}")
+            st.markdown(f"- **Intended operational benefit:** {rec.intended_benefit}")
+            st.caption(f"Ranking rationale: {rec.ranking_reason}")
+
+
 def main() -> None:
     """Entry point for the Bottleneck Doctor Streamlit application."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    tab_overview, tab_data, tab_capacity, tab_detection, tab_rc = st.tabs(
-        ["Overview", "Data", "Capacity", "Bottleneck Detection", "Root Cause Analysis"]
+    tab_overview, tab_data, tab_capacity, tab_detection, tab_rc, tab_fixes = st.tabs(
+        [
+            "Overview",
+            "Data",
+            "Capacity",
+            "Bottleneck Detection",
+            "Root Cause Analysis",
+            "Solution Recommendations",
+        ]
     )
 
     with tab_overview:
@@ -731,10 +839,13 @@ def main() -> None:
     with tab_rc:
         render_root_cause_section()
 
+    with tab_fixes:
+        render_recommendations_section()
+
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phase 4 Root Cause Analysis · Recommendations and what-if simulation will be added in upcoming phases."
+        "Bottleneck Doctor · Phase 5 Solution Recommendations · What-if simulation and ROI estimation will be added in Phase 6."
         "</p>",
         unsafe_allow_html=True,
     )
