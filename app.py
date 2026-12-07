@@ -583,6 +583,13 @@ def render_capacity_section(cap_result: LineCapacityResult) -> None:
         "Effective Capacity, Gross & Good Throughput, Utilization, and loss breakdown. "
         "Starvation and blocking are reported separately as capacity-equivalent lost minutes."
     )
+    with st.expander("How to read these capacity metrics", expanded=False):
+        st.markdown(
+            "- **Rated Capacity:** Maximum theoretical output (`Machines × Rated Rate`) with zero stops or slowdowns.\n"
+            "- **Available Capacity:** Rated capacity adjusted for machine downtime (`Rated × Availability`).\n"
+            "- **Effective Capacity:** Net good-unit capacity after downtime, speed, and defect losses (marked `Unavailable` if cycle times or defects are missing).\n"
+            "- **Good Throughput & Utilization:** Actual good units produced per scheduled hour, and how much of Effective Capacity is being used."
+        )
 
     for warn in cap_result.warnings:
         st.warning(warn)
@@ -710,9 +717,13 @@ def render_detection_section(det_result: BottleneckResult) -> None:
         f"{det_result.finding_tier} · {det_result.confidence_score}/100 ({det_result.confidence_label})",
     )
 
-    if not det_result.has_sufficient_evidence:
+    if det_result.finding_tier == "Confirmed":
+        st.caption("Finding Tier: **Confirmed** — Strong capacity and operational evidence support this constraint.")
+    elif det_result.finding_tier == "Likely":
+        st.caption("Finding Tier: **Likely** — Capacity or supporting signals point here, but some evidence is partial or near-tied.")
+    else:
         st.info(
-            "Operational evidence is limited or conflicting; treat the identified stage as tentative."
+            "Finding Tier: **Insufficient Evidence** — Operational evidence is limited or conflicting; treat the identified stage as tentative."
         )
 
     col_e1, col_e2 = st.columns(2, gap="medium")
@@ -773,6 +784,13 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
         "Investigates why the detected bottleneck is constrained using operational "
         "loss breakdowns, cycle-time and defect signals, and optional demand."
     )
+    with st.expander("What each root cause means operationally", expanded=False):
+        st.markdown(
+            "- **Downtime:** Scheduled production time lost to breakdowns, repairs, or maintenance.\n"
+            "- **Slow Processing:** Machines are running, but actual cycle times are slower than standard.\n"
+            "- **Quality Loss:** Capacity consumed producing rejected/defective units instead of good output.\n"
+            "- **Structural Under-Capacity:** Even at 100% health, installed machine capacity is below target demand."
+        )
 
     for warn in rc_result.warnings:
         st.warning(warn)
