@@ -274,7 +274,7 @@ def test_simulation_is_deterministic_and_validates_inputs():
 
     assert get_default_assumption("dt_preventive_maint").value == 40.0
     with pytest.raises(DataValidationError):
-        simulate_fix(df.drop(columns=["defects"]), cap, det, rec)
+        simulate_fix(df.drop(columns=["units_processed"]), cap, det, rec)
 
 
 def test_apply_intervention_starvation_modifies_only_starved_min():

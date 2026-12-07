@@ -27,6 +27,28 @@ import pandas as pd
 # --------------------------------------------------------------------------- #
 # Schema definition
 # --------------------------------------------------------------------------- #
+MANDATORY_COLUMNS: list[str] = [
+    "shift_date",       # YYYY-MM-DD
+    "shift_id",         # label of the shift, e.g. S1 / Morning
+    "stage",            # stage name, e.g. Painting
+    "stage_order",      # position in the line, 1 = first stage
+    "machines",         # machines running in this stage during the shift
+    "rated_rate",       # rated units/hour PER MACHINE
+    "scheduled_min",    # planned run time (minutes)
+    "downtime_min",     # breakdown + maintenance minutes
+    "units_processed",  # units worked on (good + defective)
+]
+
+OPTIONAL_COLUMNS: list[str] = [
+    "defects",          # rejected units (optional input; quality unavailable if absent)
+    "std_cycle_sec",    # standard seconds per unit (per machine)
+    "actual_cycle_sec", # observed seconds per unit (per machine)
+    "starved_min",      # capacity-equivalent lost min waiting for upstream input
+    "blocked_min",      # capacity-equivalent lost min when downstream buffer is full
+    "queue_end",        # WIP waiting in front of the stage at shift end
+]
+
+# Full canonical 15-column order (preserved for backward compatibility)
 REQUIRED_COLUMNS: list[str] = [
     "shift_date",       # YYYY-MM-DD
     "shift_id",         # label of the shift, e.g. S1 / Morning
@@ -71,13 +93,28 @@ MAX_EXAMPLES = 5
 # --------------------------------------------------------------------------- #
 # Result objects
 # --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class DataProfile:
+    """Describes which operational measurements are available in a validated dataset."""
+
+    has_cycle_times: bool
+    has_defects: bool
+    has_starvation: bool
+    has_blocking: bool
+    has_queue_end: bool
+    shift_count: int
+    granularity: str
+    available_signals: tuple[str, ...]
+
+
 @dataclass
 class ValidationResult:
-    """Outcome of validating a table. ``data`` is set only when ``ok``."""
+    """Outcome of validating a table. ``data`` and ``profile`` are set only when ``ok``."""
 
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     data: pd.DataFrame | None = None
+    profile: DataProfile | None = None
 
     @property
     def ok(self) -> bool:
@@ -126,10 +163,15 @@ def _normalise_column(name: object) -> str:
 # --------------------------------------------------------------------------- #
 # Stage A + B: structure and cell-level checks
 # --------------------------------------------------------------------------- #
-def _check_cells(df: pd.DataFrame, res: ValidationResult) -> pd.DataFrame | None:
+def _check_cells(
+    df: pd.DataFrame,
+    res: ValidationResult,
+    present_optional: set[str],
+) -> pd.DataFrame | None:
     """Return a clean, typed copy of ``df`` or None if cell-level errors exist."""
     n_err_before = len(res.errors)
-    clean = df[REQUIRED_COLUMNS].copy()
+    active_cols = [c for c in REQUIRED_COLUMNS if c in MANDATORY_COLUMNS or c in present_optional]
+    clean = df[active_cols].copy()
 
     # Blank strings count as missing
     for col in clean.columns:
@@ -139,8 +181,8 @@ def _check_cells(df: pd.DataFrame, res: ValidationResult) -> pd.DataFrame | None
             )
             clean[col] = clean[col].replace(r"^\s*$", np.nan, regex=True)
 
-    # Missing values
-    missing = {c: clean[c].isna() for c in REQUIRED_COLUMNS}
+    # Missing values (checked on mandatory columns and any present optional columns)
+    missing = {c: clean[c].isna() for c in active_cols}
     for col, mask in missing.items():
         if mask.any():
             res.errors.append(
@@ -180,8 +222,9 @@ def _check_cells(df: pd.DataFrame, res: ValidationResult) -> pd.DataFrame | None
                 f"({_rows(too_long.fillna(False))})."
             )
 
-    # Numeric columns
-    for col in NUMERIC_COLUMNS:
+    # Numeric columns (only those present in active_cols)
+    active_numeric = [c for c in NUMERIC_COLUMNS if c in active_cols]
+    for col in active_numeric:
         vals = pd.to_numeric(clean[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
         not_number = vals.isna() & ~missing[col]
         if not_number.any():
@@ -215,12 +258,16 @@ def _check_cells(df: pd.DataFrame, res: ValidationResult) -> pd.DataFrame | None
         return None
 
     for col in INTEGER_COLUMNS:
-        clean[col] = clean[col].astype("int64")
-    for col in NUMERIC_COLUMNS:
+        if col in active_cols:
+            clean[col] = clean[col].astype("int64")
+    for col in active_numeric:
         if col not in INTEGER_COLUMNS:
             clean[col] = clean[col].astype("float64")
+    for col in OPTIONAL_COLUMNS:
+        if col not in present_optional:
+            clean[col] = np.nan
     clean[TEXT_COLUMNS] = clean[TEXT_COLUMNS].astype(object)
-    return clean
+    return clean[REQUIRED_COLUMNS]
 
 
 # --------------------------------------------------------------------------- #
@@ -323,7 +370,11 @@ def _check_stage_layout(df: pd.DataFrame, res: ValidationResult) -> None:
 # --------------------------------------------------------------------------- #
 # Stage D: logical consistency
 # --------------------------------------------------------------------------- #
-def _check_consistency(df: pd.DataFrame, res: ValidationResult) -> None:
+def _check_consistency(
+    df: pd.DataFrame,
+    res: ValidationResult,
+    present_optional: set[str],
+) -> None:
     too_long = df["scheduled_min"] > MAX_SCHEDULED_MIN
     if too_long.any():
         res.errors.append(
@@ -337,7 +388,9 @@ def _check_consistency(df: pd.DataFrame, res: ValidationResult) -> None:
             f"downtime_min is larger than scheduled_min ({_rows(down_over)})."
         )
 
-    lost = df["downtime_min"] + df["starved_min"] + df["blocked_min"]
+    starved_tmp = df["starved_min"] if "starved_min" in present_optional else 0.0
+    blocked_tmp = df["blocked_min"] if "blocked_min" in present_optional else 0.0
+    lost = df["downtime_min"] + starved_tmp + blocked_tmp
     lost_over = (lost > df["scheduled_min"] + TIME_TOLERANCE_MIN) & ~down_over
     if lost_over.any():
         res.errors.append(
@@ -345,11 +398,12 @@ def _check_consistency(df: pd.DataFrame, res: ValidationResult) -> None:
             f"({_rows(lost_over)}). A stage cannot be idle for longer than it was scheduled."
         )
 
-    defects_over = df["defects"] > df["units_processed"]
-    if defects_over.any():
-        res.errors.append(
-            f"defects is larger than units_processed ({_rows(defects_over)})."
-        )
+    if "defects" in present_optional:
+        defects_over = df["defects"] > df["units_processed"]
+        if defects_over.any():
+            res.errors.append(
+                f"defects is larger than units_processed ({_rows(defects_over)})."
+            )
 
     theoretical_max = df["machines"] * df["rated_rate"] * df["scheduled_min"] / 60.0
     overproduced = df["units_processed"] > theoretical_max * OVERPRODUCTION_TOLERANCE
@@ -360,18 +414,60 @@ def _check_consistency(df: pd.DataFrame, res: ValidationResult) -> None:
         )
 
     # Softer signals: warnings only
-    ratio = df["actual_cycle_sec"] / df["std_cycle_sec"]
-    odd_cycle = (ratio < 0.5) | (ratio > 5)
-    if odd_cycle.any():
-        res.warnings.append(
-            "actual_cycle_sec is less than half or more than 5x std_cycle_sec "
-            f"({_rows(odd_cycle)}). Please double-check these values."
-        )
+    if "std_cycle_sec" in present_optional and "actual_cycle_sec" in present_optional:
+        ratio = df["actual_cycle_sec"] / df["std_cycle_sec"]
+        odd_cycle = (ratio < 0.5) | (ratio > 5)
+        if odd_cycle.any():
+            res.warnings.append(
+                "actual_cycle_sec is less than half or more than 5x std_cycle_sec "
+                f"({_rows(odd_cycle)}). Please double-check these values."
+            )
     idle_rows = df["units_processed"] == 0
     if idle_rows.any():
         res.warnings.append(
             f"units_processed is 0 in {int(idle_rows.sum())} row(s) ({_rows(idle_rows)})."
         )
+
+
+def _build_data_profile(
+    clean_df: pd.DataFrame,
+    present_optional: set[str],
+) -> DataProfile:
+    """Build a DataProfile describing available signals in the validated table."""
+    has_cycle = (
+        "std_cycle_sec" in present_optional
+        and "actual_cycle_sec" in present_optional
+        and bool(clean_df["std_cycle_sec"].notna().all())
+        and bool(clean_df["actual_cycle_sec"].notna().all())
+    )
+    has_defects = "defects" in present_optional and bool(clean_df["defects"].notna().all())
+    has_starvation = "starved_min" in present_optional and bool(clean_df["starved_min"].notna().all())
+    has_blocking = "blocked_min" in present_optional and bool(clean_df["blocked_min"].notna().all())
+    has_queue_end = "queue_end" in present_optional and bool(clean_df["queue_end"].notna().all())
+
+    signals: list[str] = ["capacity", "downtime", "gross_throughput"]
+    if has_cycle:
+        signals.append("cycle_times")
+    if has_defects:
+        signals.append("defects")
+    if has_starvation:
+        signals.append("starvation")
+    if has_blocking:
+        signals.append("blocking")
+    if has_queue_end:
+        signals.append("queue_end")
+
+    shift_count = int(clean_df[["shift_date", "shift_id"]].drop_duplicates().shape[0])
+    return DataProfile(
+        has_cycle_times=has_cycle,
+        has_defects=has_defects,
+        has_starvation=has_starvation,
+        has_blocking=has_blocking,
+        has_queue_end=has_queue_end,
+        shift_count=shift_count,
+        granularity="stage_shift",
+        available_signals=tuple(signals),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -397,13 +493,20 @@ def validate(df: pd.DataFrame) -> ValidationResult:
         res.errors.append(f"Duplicate column name(s): {dups}.")
         return res
 
-    missing_cols = [c for c in REQUIRED_COLUMNS if c not in work.columns]
+    missing_cols = [c for c in MANDATORY_COLUMNS if c not in work.columns]
     if missing_cols:
         res.errors.append(
             f"Missing required column(s): {missing_cols}. "
             "Download the template from the Data tab to see the expected layout."
         )
         return res
+
+    present_optional = {c for c in OPTIONAL_COLUMNS if c in work.columns}
+    missing_optional = [c for c in OPTIONAL_COLUMNS if c not in work.columns]
+    if missing_optional:
+        res.warnings.append(
+            f"Optional column(s) absent and marked unavailable (not treated as zero): {missing_optional}."
+        )
 
     extra = [c for c in work.columns if c not in REQUIRED_COLUMNS]
     if extra:
@@ -422,13 +525,13 @@ def validate(df: pd.DataFrame) -> ValidationResult:
     work = work.reset_index(drop=True)
 
     # --- Stage B: cell level ----------------------------------------------- #
-    clean = _check_cells(work, res)
+    clean = _check_cells(work, res, present_optional)
     if clean is None:
         return res
 
     # --- Stages C and D ------------------------------------------------------ #
     _check_stage_layout(clean, res)
-    _check_consistency(clean, res)
+    _check_consistency(clean, res, present_optional)
     if res.errors:
         return res
 
@@ -447,6 +550,7 @@ def validate(df: pd.DataFrame) -> ValidationResult:
         .reset_index(drop=True)
     )
     res.data = clean
+    res.profile = _build_data_profile(clean, present_optional)
     return res
 
 

@@ -5,7 +5,15 @@ import pandas as pd
 import pytest
 
 from src.generator import generate_scenario
-from src.schema import DataValidationError, REQUIRED_COLUMNS, load_csv, validate
+from src.schema import (
+    DataProfile,
+    DataValidationError,
+    MANDATORY_COLUMNS,
+    OPTIONAL_COLUMNS,
+    REQUIRED_COLUMNS,
+    load_csv,
+    validate,
+)
 
 
 @pytest.fixture
@@ -35,7 +43,7 @@ def test_raise_if_invalid(good):
 
 
 def test_missing_column(good):
-    assert "Missing required column" in errors_for(good.drop(columns=["blocked_min"]))
+    assert "Missing required column" in errors_for(good.drop(columns=["downtime_min"]))
 
 
 def test_column_names_are_normalised(good):
@@ -215,3 +223,92 @@ def test_load_csv_binary_garbage():
 def test_load_csv_wrong_file_type():
     res = load_csv(io.StringIO("name,age\nAsha,20\n"))
     assert "Missing required column" in " ".join(res.errors)
+
+
+def test_complete_dataset_data_profile_all_signals_available(good):
+    res = validate(good)
+    assert res.ok and res.profile is not None
+    assert isinstance(res.profile, DataProfile)
+    assert res.profile.has_cycle_times is True
+    assert res.profile.has_defects is True
+    assert res.profile.has_starvation is True
+    assert res.profile.has_blocking is True
+    assert res.profile.has_queue_end is True
+    assert res.profile.shift_count == 9
+    assert res.profile.granularity == "stage_shift"
+    assert set(res.profile.available_signals) == {
+        "capacity",
+        "downtime",
+        "gross_throughput",
+        "cycle_times",
+        "defects",
+        "starvation",
+        "blocking",
+        "queue_end",
+    }
+
+
+def test_missing_optional_cycle_times_marked_unavailable_and_nan(good):
+    partial = good.drop(columns=["std_cycle_sec", "actual_cycle_sec"])
+    res = validate(partial)
+    assert res.ok and res.data is not None and res.profile is not None
+    assert res.profile.has_cycle_times is False
+    assert "cycle_times" not in res.profile.available_signals
+    assert res.data["std_cycle_sec"].isna().all()
+    assert res.data["actual_cycle_sec"].isna().all()
+
+
+def test_missing_optional_defects_marked_unavailable_and_nan(good):
+    partial = good.drop(columns=["defects"])
+    res = validate(partial)
+    assert res.ok and res.data is not None and res.profile is not None
+    assert res.profile.has_defects is False
+    assert "defects" not in res.profile.available_signals
+    assert res.data["defects"].isna().all()
+
+
+def test_missing_optional_starvation_and_blocking_marked_unavailable(good):
+    partial = good.drop(columns=["starved_min", "blocked_min"])
+    res = validate(partial)
+    assert res.ok and res.data is not None and res.profile is not None
+    assert res.profile.has_starvation is False
+    assert res.profile.has_blocking is False
+    assert "starvation" not in res.profile.available_signals
+    assert "blocking" not in res.profile.available_signals
+    assert res.data["starved_min"].isna().all()
+    assert res.data["blocked_min"].isna().all()
+
+
+def test_missing_optional_queue_end_marked_unavailable(good):
+    partial = good.drop(columns=["queue_end"])
+    res = validate(partial)
+    assert res.ok and res.data is not None and res.profile is not None
+    assert res.profile.has_queue_end is False
+    assert "queue_end" not in res.profile.available_signals
+    assert res.data["queue_end"].isna().all()
+
+
+def test_mandatory_only_dataset_passes_with_all_optional_unavailable(good):
+    mandatory_only = good[MANDATORY_COLUMNS].copy()
+    res = validate(mandatory_only)
+    assert res.ok and res.data is not None and res.profile is not None
+    for col in OPTIONAL_COLUMNS:
+        assert res.data[col].isna().all()
+    assert res.profile.available_signals == ("capacity", "downtime", "gross_throughput")
+
+
+def test_actual_zero_values_in_optional_columns_remain_available(good):
+    good = good.copy()
+    good["defects"] = 0
+    good["starved_min"] = 0.0
+    good["blocked_min"] = 0.0
+    good["queue_end"] = 0
+    res = validate(good)
+    assert res.ok and res.data is not None and res.profile is not None
+    assert res.profile.has_defects is True
+    assert res.profile.has_starvation is True
+    assert res.profile.has_blocking is True
+    assert res.profile.has_queue_end is True
+    assert (res.data["defects"] == 0).all()
+    assert (res.data["starved_min"] == 0.0).all()
+

@@ -248,7 +248,7 @@ def test_invalid_inputs_raise_errors():
     det = detect_bottleneck(df, cap)
 
     with pytest.raises(DataValidationError):
-        analyze_root_cause(df.drop(columns=["defects"]), cap, det)
+        analyze_root_cause(df.drop(columns=["units_processed"]), cap, det)
 
     with pytest.raises(ValueError):
         analyze_root_cause(df, cap, det, demand_per_hr=-10.0)

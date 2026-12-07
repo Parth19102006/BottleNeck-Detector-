@@ -272,7 +272,7 @@ def test_invalid_inputs_raise_errors():
     df = generate_scenario("breakdown", seed=42)
     cap = calculate_capacity(df)
 
-    bad_df = df.drop(columns=["queue_end"])
+    bad_df = df.drop(columns=["units_processed"])
     with pytest.raises(DataValidationError):
         detect_bottleneck(bad_df, cap)
 

@@ -206,27 +206,31 @@ In the Phase 1 simulator, `starved_min` and `blocked_min` are computed as capaci
 
 ## Production Data Schema
 
-The application consumes a single CSV table with **one row per production stage per shift** (`Cutting -> Welding -> Painting -> Assembly` by default).
+The application consumes a single CSV table with **one row per production stage per shift** (`Cutting -> Welding -> Painting -> Assembly` by default). Columns are partitioned into **mandatory core columns** and **optional operational columns**:
 
-| Column | Type | Description |
-|---|---|---|
-| `shift_date` | Date (`YYYY-MM-DD`) | Production date |
-| `shift_id` | String | Shift identifier (e.g., `S1`, `S2`, `S3`) |
-| `stage` | String | Production stage name |
-| `stage_order` | Integer | Contiguous position in the production line (`1` = first stage) |
-| `machines` | Integer | Number of operating machines assigned to the stage (`>= 1`) |
-| `rated_rate` | Float | Rated production speed in units/hour per machine (`> 0`) |
-| `scheduled_min` | Float | Total planned production minutes (`> 0`, `<= 1440`) |
-| `downtime_min` | Float | Breakdown and maintenance minutes (`>= 0`) |
-| `starved_min` | Float | Capacity-equivalent lost minutes due to upstream input starvation (`>= 0`, not literal elapsed idle minutes) |
-| `blocked_min` | Float | Capacity-equivalent lost minutes due to downstream buffer blocking (`>= 0`, not literal elapsed idle minutes) |
-| `std_cycle_sec` | Float | Standard cycle time in seconds per unit (`> 0`) |
-| `actual_cycle_sec` | Float | Actual observed cycle time in seconds per unit (`> 0`) |
-| `units_processed` | Integer | Total units processed (good + defective, `>= 0`) |
-| `defects` | Integer | Rejected units (`>= 0`, `<= units_processed`) |
-| `queue_end` | Integer | Work-in-process (WIP) units waiting before the stage at shift end (`>= 0`) |
+| Column | Requirement | Type | Description & Enabled Analysis |
+|---|---|---|---|
+| `shift_date` | Mandatory | Date (`YYYY-MM-DD`) | Production date |
+| `shift_id` | Mandatory | String | Shift identifier (e.g., `S1`, `S2`, `S3`) |
+| `stage` | Mandatory | String | Production stage name |
+| `stage_order` | Mandatory | Integer | Contiguous position in the production line (`1` = first stage) |
+| `machines` | Mandatory | Integer | Number of operating machines assigned to the stage (`>= 1`) |
+| `rated_rate` | Mandatory | Float | Rated production speed in units/hour per machine (`> 0`) |
+| `scheduled_min` | Mandatory | Float | Total planned production minutes (`> 0`, `<= 1440`) |
+| `downtime_min` | Mandatory | Float | Breakdown and maintenance minutes (`>= 0`) |
+| `units_processed` | Mandatory | Integer | Total units processed (gross output, `>= 0`) |
+| `defects` | Optional | Integer | Rejected units (`>= 0`, `<= units_processed`). Enables Quality, Good Throughput, and Quality Loss. |
+| `std_cycle_sec` | Optional | Float | Standard cycle time in seconds/unit (`> 0`). Required with `actual_cycle_sec` for Performance and Speed Loss. |
+| `actual_cycle_sec` | Optional | Float | Observed cycle time in seconds/unit (`> 0`). Required with `std_cycle_sec` for Performance and Speed Loss. |
+| `starved_min` | Optional | Float | Capacity-equivalent lost minutes due to upstream starvation (`>= 0`, not literal idle minutes). Enables starvation signals and victim-stage checks. |
+| `blocked_min` | Optional | Float | Capacity-equivalent lost minutes due to downstream blocking (`>= 0`, not literal idle minutes). Enables blocking signals. |
+| `queue_end` | Optional | Integer | WIP units waiting before the stage at shift end (`>= 0`). Enables WIP queue-trend detection. |
 
-Key time-accounting constraint: `downtime_min + starved_min + blocked_min <= scheduled_min`.
+### Missing Measurements vs. Observed Zeros (`DataProfile`)
+
+- When an optional column is absent from an uploaded CSV, `src/schema.py` preserves its values as `NaN` (never silently filling with `0`) and records its unavailability in `ValidationResult.profile` (`DataProfile`).
+- An observed `0` (e.g., `defects = 0` or `starved_min = 0`) means the metric was measured and equaled zero; a missing column means the measurement was not recorded and its dependent analyses (Quality, Performance, Starvation/Blocking, or Queue Trend) are marked unavailable.
+- Key time-accounting constraint: `downtime_min + starved_min + blocked_min <= scheduled_min` (evaluated over present columns).
 
 ---
 
