@@ -1,5 +1,6 @@
 """Bottleneck Doctor - Integrated Streamlit Application (Phases 0-6)."""
 
+import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -285,6 +286,15 @@ def render_production_line_concept() -> None:
     )
 
 
+def _build_uploaded_dataset_id(filename: str, df: pd.DataFrame) -> str:
+    """Build a deterministic content-based dataset ID for an uploaded DataFrame."""
+    h = hashlib.sha256()
+    h.update("|".join(df.columns).encode("utf-8"))
+    h.update(pd.util.hash_pandas_object(df, index=True).to_numpy().tobytes())
+    digest = h.hexdigest()[:12]
+    return f"upload_{filename}_{digest}"
+
+
 def render_dataset_controls() -> tuple[
     pd.DataFrame | None,
     float | None,
@@ -351,7 +361,7 @@ def render_dataset_controls() -> tuple[
                 validation_res = load_csv(uploaded_file)
                 if validation_res.ok and validation_res.data is not None:
                     df_input = validation_res.data
-                    dataset_id = f"upload_{uploaded_file.name}_{len(df_input)}"
+                    dataset_id = _build_uploaded_dataset_id(uploaded_file.name, df_input)
                 else:
                     dataset_id = f"invalid_{uploaded_file.name}"
 

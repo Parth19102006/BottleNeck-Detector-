@@ -119,3 +119,24 @@ def test_constraint_shift_without_diagnosed_shift_in_under_capacity():
     assert sim.original_diagnosed_bottleneck == "Painting"
     assert sim.simulated_diagnosed_bottleneck == "Painting"
     assert sim.diagnosed_bottleneck_shifted is False
+
+
+def test_uploaded_dataset_id_fingerprint_and_widget_key_isolation():
+    from app import _build_uploaded_dataset_id
+
+    df1 = generate_scenario("breakdown", seed=42)
+    df2 = generate_scenario("slow_tooling", seed=42)
+    assert len(df1) == len(df2)
+
+    id1_a = _build_uploaded_dataset_id("production.csv", df1)
+    id1_b = _build_uploaded_dataset_id("production.csv", df1.copy(deep=True))
+    id2 = _build_uploaded_dataset_id("production.csv", df2)
+
+    # Identical contents -> stable identical ID
+    assert id1_a == id1_b
+    # Same filename & row count, different contents -> different IDs
+    assert id1_a != id2
+
+    # Dataset-specific simulation widget keys do not collide
+    assert f"sim_rec_select_{id1_a}" != f"sim_rec_select_{id2}"
+    assert f"sim_val_{id1_a}_dt_preventive_maint" != f"sim_val_{id2}_dt_preventive_maint"
