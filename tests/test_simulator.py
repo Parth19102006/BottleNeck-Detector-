@@ -12,6 +12,7 @@ from src.schema import DataValidationError
 from src.simulator import (
     SimulationAssumption,
     SimulationResult,
+    _apply_intervention,
     get_default_assumption,
     simulate_fix,
 )
@@ -274,3 +275,67 @@ def test_simulation_is_deterministic_and_validates_inputs():
     assert get_default_assumption("dt_preventive_maint").value == 40.0
     with pytest.raises(DataValidationError):
         simulate_fix(df.drop(columns=["defects"]), cap, det, rec)
+
+
+def test_apply_intervention_starvation_modifies_only_starved_min():
+    df = pd.DataFrame(
+        [
+            {"stage": "Welding", "starved_min": 50.0, "blocked_min": 30.0, "downtime_min": 20.0},
+            {"stage": "Painting", "starved_min": 100.0, "blocked_min": 80.0, "downtime_min": 40.0},
+        ]
+    )
+    assumption = SimulationAssumption(
+        fix_id="st_upstream_avail",
+        parameter_name="starvation_reduction_pct",
+        value=40.0,
+        unit="%",
+        description="40% starvation reduction.",
+    )
+    warnings: list[str] = []
+    supported = _apply_intervention(
+        df,
+        stage_name="Welding",
+        bottleneck_stage="Painting",
+        assumption=assumption,
+        warnings=warnings,
+    )
+
+    assert supported is False
+    painting = df.loc[df["stage"] == "Painting"].iloc[0]
+    assert painting["starved_min"] == pytest.approx(60.0)
+    assert painting["blocked_min"] == pytest.approx(80.0)
+    assert painting["downtime_min"] == pytest.approx(40.0)
+    welding = df.loc[df["stage"] == "Welding"].iloc[0]
+    assert welding["starved_min"] == pytest.approx(50.0)
+
+
+def test_apply_intervention_blocking_modifies_only_blocked_min():
+    df = pd.DataFrame(
+        [
+            {"stage": "Painting", "starved_min": 100.0, "blocked_min": 80.0, "downtime_min": 40.0},
+            {"stage": "Assembly", "starved_min": 60.0, "blocked_min": 10.0, "downtime_min": 15.0},
+        ]
+    )
+    assumption = SimulationAssumption(
+        fix_id="bl_downstream_cap",
+        parameter_name="blocking_reduction_pct",
+        value=25.0,
+        unit="%",
+        description="25% blocking reduction.",
+    )
+    warnings: list[str] = []
+    supported = _apply_intervention(
+        df,
+        stage_name="Assembly",
+        bottleneck_stage="Painting",
+        assumption=assumption,
+        warnings=warnings,
+    )
+
+    assert supported is False
+    painting = df.loc[df["stage"] == "Painting"].iloc[0]
+    assert painting["blocked_min"] == pytest.approx(60.0)
+    assert painting["starved_min"] == pytest.approx(100.0)
+    assert painting["downtime_min"] == pytest.approx(40.0)
+    assembly = df.loc[df["stage"] == "Assembly"].iloc[0]
+    assert assembly["blocked_min"] == pytest.approx(10.0)
