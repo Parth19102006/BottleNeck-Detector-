@@ -501,8 +501,22 @@ def validate(df: pd.DataFrame) -> ValidationResult:
         )
         return res
 
-    present_optional = {c for c in OPTIONAL_COLUMNS if c in work.columns}
-    missing_optional = [c for c in OPTIONAL_COLUMNS if c not in work.columns]
+    present_optional: set[str] = set()
+    missing_optional: list[str] = []
+    for col in OPTIONAL_COLUMNS:
+        if col not in work.columns:
+            missing_optional.append(col)
+            continue
+        series = work[col]
+        if series.dtype == object or str(series.dtype).startswith("str"):
+            series = series.astype("object").where(series.notna(), np.nan)
+            series = series.replace(r"^\s*$", np.nan, regex=True)
+        if series.isna().all():
+            # Absent or entirely blank/NaN (including revalidated canonical DataFrames)
+            missing_optional.append(col)
+        else:
+            present_optional.add(col)
+
     if missing_optional:
         res.warnings.append(
             f"Optional column(s) absent and marked unavailable (not treated as zero): {missing_optional}."

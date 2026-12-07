@@ -312,3 +312,54 @@ def test_actual_zero_values_in_optional_columns_remain_available(good):
     assert (res.data["defects"] == 0).all()
     assert (res.data["starved_min"] == 0.0).all()
 
+
+def test_mandatory_only_canonical_df_revalidates_cleanly(good):
+    mandatory_only = good[MANDATORY_COLUMNS].copy()
+    first = validate(mandatory_only)
+    assert first.ok and first.data is not None and first.profile is not None
+
+    # Revalidate the canonical DataFrame returned by validate()
+    second = validate(first.data)
+    assert second.ok and second.data is not None and second.profile is not None
+    assert second.profile.has_cycle_times is False
+    assert second.profile.has_defects is False
+    assert second.profile.has_starvation is False
+    assert second.profile.has_blocking is False
+    assert second.profile.has_queue_end is False
+    assert second.profile.available_signals == ("capacity", "downtime", "gross_throughput")
+    for col in OPTIONAL_COLUMNS:
+        assert second.data[col].isna().all()
+
+
+def test_entirely_blank_optional_column_is_unavailable_not_zero(good):
+    df = good.copy().astype(object)
+    df["queue_end"] = "   "
+    df["starved_min"] = None
+    res = validate(df)
+    assert res.ok and res.data is not None and res.profile is not None
+    assert res.profile.has_queue_end is False
+    assert res.profile.has_starvation is False
+    assert res.profile.has_blocking is True
+    assert res.data["queue_end"].isna().all()
+    assert res.data["starved_min"].isna().all()
+
+
+def test_partially_missing_optional_column_is_rejected(good):
+    df = good.copy()
+    df.loc[0, "queue_end"] = None
+    res = validate(df)
+    assert not res.ok
+    assert any("queue_end" in err and "missing" in err for err in res.errors)
+
+
+def test_partial_column_dataset_passes_capacity_calculation(good):
+    from src.capacity import calculate_capacity
+
+    partial = good.drop(columns=["starved_min", "blocked_min", "queue_end"])
+    val_res = validate(partial)
+    assert val_res.ok and val_res.data is not None
+
+    cap_res = calculate_capacity(val_res.data)
+    assert len(cap_res.stages) == 4
+
+
