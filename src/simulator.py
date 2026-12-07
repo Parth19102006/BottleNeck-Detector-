@@ -50,7 +50,7 @@ class StageSimulation:
     original_effective_capacity: float
     simulated_effective_capacity: float
     capacity_change: float
-    historical_good_throughput: float
+    historical_good_throughput: float | None
     original_utilization: float
 
     def to_dict(self) -> dict[str, object]:
@@ -69,7 +69,7 @@ class SimulationResult:
     original_line_capacity: float
     simulated_line_capacity: float
     capacity_gain_units_hr: float
-    historical_line_good_throughput: float
+    historical_line_good_throughput: float | None
     demand_per_hr: float | None
     estimated_upper_bound_throughput: float | None
     estimated_upper_bound_gain: float | None
@@ -297,7 +297,8 @@ def _apply_intervention(
     if param in ("starvation_reduction_pct", "blocking_reduction_pct"):
         mask = sim_df["stage"] == bottleneck_stage
         col = "starved_min" if param == "starvation_reduction_pct" else "blocked_min"
-        sim_df.loc[mask, col] = (sim_df.loc[mask, col] * (1.0 - val / 100.0)).clip(lower=0.0)
+        if not sim_df.loc[mask, col].isna().all():
+            sim_df.loc[mask, col] = (sim_df.loc[mask, col] * (1.0 - val / 100.0)).clip(lower=0.0)
         warnings.append(
             f"Reducing {col} on '{bottleneck_stage}' may improve material flow, but its "
             "throughput benefit cannot be quantified using the current aggregate capacity model "
@@ -331,12 +332,22 @@ def _apply_intervention(
             sim_df.loc[mask, "downtime_min"] * (1.0 - val / 100.0)
         ).clip(lower=0.0)
 
-    elif param == "cycle_time_reduction_pct":
+    if param == "cycle_time_reduction_pct":
+        if sim_df.loc[mask, "actual_cycle_sec"].isna().all():
+            warnings.append(
+                f"actual_cycle_sec is unavailable for '{stage_name}'; cycle-time simulation skipped."
+            )
+            return False
         sim_df.loc[mask, "actual_cycle_sec"] = (
             sim_df.loc[mask, "actual_cycle_sec"] * (1.0 - val / 100.0)
         ).clip(lower=0.1)
 
     elif param in ("defect_reduction_pct", "pre_inspection_defect_reduction_pct"):
+        if sim_df.loc[mask, "defects"].isna().all():
+            warnings.append(
+                f"defects is unavailable for '{stage_name}'; quality simulation skipped."
+            )
+            return False
         new_defects = np.rint(sim_df.loc[mask, "defects"] * (1.0 - val / 100.0)).astype(int)
         sim_df.loc[mask, "defects"] = np.clip(
             new_defects, 0, sim_df.loc[mask, "units_processed"].astype(int)

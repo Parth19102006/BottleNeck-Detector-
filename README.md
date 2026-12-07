@@ -35,21 +35,28 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 6.3 — Integrated Dashboard & End-to-End Verification (Complete)**
+**Phase 7 — Real-World Readiness & Product Validation (Complete)**
 
-All analytical modules (`schema`, `generator`, `capacity`, `detection`, `rootcause`, `fixes`, `simulator`, `economics`) are integrated into `app.py` with a single shared dataset and demand selector so all tabs remain synchronized.
+All core analytical modules (`schema`, `generator`, `importer`, `quality`, `capacity`, `detection`, `rootcause`, `fixes`, `simulator`, `economics`) are integrated into `app.py` with a single shared dataset and demand selector so all tabs remain synchronized.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records. The application has not been validated on real industrial production data.
 
 ### Dashboard Workflow (`streamlit run app.py`)
 
-1. **Active Data Source & Demand:** Select a preloaded synthetic scenario (`breakdown`, `slow_tooling`, `under_capacity`) or upload a custom CSV in the top control bar, and optionally provide target demand (`units/hr`) for uploaded data.
-2. **Data Tab:** Preview the active dataset, inspect validation errors/warnings, or download `data/template.csv`.
-3. **Capacity Tab:** Review stage-level Availability, Performance, Quality, Effective Capacity, Gross/Good Throughput, Utilization, and loss breakdowns.
-4. **Bottleneck Detection Tab:** Inspect the primary bottleneck, heuristic confidence score, selection reasons, secondary constraints, and possible victim stages.
+1. **Active Data Source & Demand:** Select a preloaded synthetic scenario (`breakdown`, `slow_tooling`, `under_capacity`) or upload a custom CSV in the top control bar (with interactive column mapping, date format, and unit options), and optionally provide target demand (`units/hr`) for uploaded data.
+2. **Data Tab:** Preview the canonical dataset, review the **Data Quality Report** (completeness %, missing optional signals, and suspicious findings), inspect validation errors/warnings, or download `data/template.csv`.
+3. **Capacity Tab:** Review stage-level Availability, Performance, Quality, Effective Capacity, Gross/Good Throughput, Utilization, and loss breakdowns (missing optional signals are marked `Unavailable`).
+4. **Bottleneck Detection Tab:** Inspect the primary bottleneck, finding tier (`Confirmed`, `Likely`, `Insufficient Evidence`), heuristic confidence score, selection reasons, secondary constraints, and possible victim stages.
 5. **Root Cause Analysis Tab:** Review dominant and secondary causes alongside downtime, speed, quality, and structural demand gaps.
 6. **Solution Recommendations Tab:** Review ranked interventions with target stage/buffer, supporting signals, and tentative flags.
 7. **What-If Simulation & ROI Tab:** Customize intervention assumptions, inspect capacity constraint vs. diagnosed bottleneck shifts, and estimate financial impact (`INR` default or `USD`) when demand is available.
+
+---
+
+## Data Quality & Partial-Signal Reliability (`src/quality.py`)
+
+- `assess_data_quality(validation_result)` produces a `DataQualityReport` grading completeness (`High`, `Moderate`, `Limited`), listing `available_signals` vs. `missing_signals`, and surfacing suspicious operational findings without replacing missing measurements with zeros.
+- Downstream engines (`capacity.py`, `detection.py`, `rootcause.py`, `fixes.py`, `simulator.py`) degrade gracefully when optional columns are absent, marking dependent metrics unavailable and classifying bottleneck findings as **Confirmed**, **Likely**, or **Insufficient Evidence**.
 
 ---
 

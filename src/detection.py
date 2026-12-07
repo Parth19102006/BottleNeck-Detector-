@@ -57,14 +57,14 @@ class StageDetection:
     stage: str
     stage_order: int
     effective_capacity: float
-    good_throughput: float
+    good_throughput: float | None
     utilization: float
     utilization_evidence: str  # "strong" | "moderate" | "weak"
-    total_starvation_equiv_min: float
-    total_blocking_equiv_min: float
-    avg_queue_end: float
+    total_starvation_equiv_min: float | None
+    total_blocking_equiv_min: float | None
+    avg_queue_end: float | None
     queue_trend_direction: str
-    queue_trend_slope: float
+    queue_trend_slope: float | None
     queue_trend_significant: bool
     has_upstream_blocking: bool
     has_downstream_starvation: bool
@@ -105,6 +105,7 @@ class BottleneckResult:
     secondary_constraints: list[SecondaryConstraint]
     stage_results: list[StageDetection]
     warnings: list[str] = field(default_factory=list)
+    finding_tier: str = "Insufficient Evidence"  # "Confirmed" | "Likely" | "Insufficient Evidence"
 
     def to_dataframe(self) -> pd.DataFrame:
         """Convert stage-level detection results into a DataFrame."""
@@ -219,9 +220,14 @@ def detect_bottleneck(
     capacity_result:
         ``LineCapacityResult`` produced by ``src.capacity.calculate_capacity``.
     """
-    clean_df = validate(df).raise_if_invalid()
+    val_res = validate(df)
+    clean_df = val_res.raise_if_invalid()
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
+
+    has_queue_data = val_res.profile.has_queue_end if val_res.profile else True
+    has_starvation_data = val_res.profile.has_starvation if val_res.profile else True
+    has_blocking_data = val_res.profile.has_blocking if val_res.profile else True
 
     stages_sorted: list[StageCapacity] = sorted(
         capacity_result.stages,
@@ -231,27 +237,44 @@ def detect_bottleneck(
 
     stage_results: list[StageDetection] = []
     warnings: list[str] = list(capacity_result.warnings)
+    if not has_queue_data:
+        warnings.append("queue_end is unavailable; WIP queue-trend evidence cannot be evaluated.")
+    if not has_starvation_data:
+        warnings.append("starved_min is unavailable; starvation and victim-stage evidence cannot be evaluated.")
+    if not has_blocking_data:
+        warnings.append("blocked_min is unavailable; upstream blocking evidence cannot be evaluated.")
 
     for idx, cap in enumerate(stages_sorted):
         stage_rows = _sort_stage_chronologically(clean_df[clean_df["stage"] == cap.stage])
-        trend = _analyze_queue_trend(stage_rows["queue_end"].to_numpy(dtype=float))
+        if has_queue_data:
+            trend = _analyze_queue_trend(stage_rows["queue_end"].to_numpy(dtype=float))
+            trend_dir = trend.direction
+            trend_slope: float | None = trend.slope
+            trend_sig = trend.is_significant
+            trend_corr = trend.correlation
+        else:
+            trend_dir = "unavailable"
+            trend_slope = None
+            trend_sig = False
+            trend_corr = 0.0
+
         util_level = _utilization_evidence_level(cap.utilization)
 
         # Upstream blocking at immediately preceding stage
         has_upstream_blocking = False
-        if idx > 0:
+        if idx > 0 and has_blocking_data:
             upstream = stages_sorted[idx - 1]
             upstream_sched_min = upstream.total_scheduled_hours * 60.0
-            if upstream_sched_min > 0:
+            if upstream_sched_min > 0 and upstream.blocking_loss_equiv_min is not None:
                 upstream_blocked_ratio = upstream.blocking_loss_equiv_min / upstream_sched_min
                 has_upstream_blocking = upstream_blocked_ratio >= UPSTREAM_BLOCKED_RATIO_THRESHOLD
 
         # Downstream starvation at immediately following stage
         has_downstream_starvation = False
-        if idx < len(stages_sorted) - 1:
+        if idx < len(stages_sorted) - 1 and has_starvation_data:
             downstream = stages_sorted[idx + 1]
             downstream_sched_min = downstream.total_scheduled_hours * 60.0
-            if downstream_sched_min > 0:
+            if downstream_sched_min > 0 and downstream.starvation_loss_equiv_min is not None:
                 downstream_starved_ratio = (
                     downstream.starvation_loss_equiv_min / downstream_sched_min
                 )
@@ -262,11 +285,14 @@ def detect_bottleneck(
         # Victim-stage check: high own starvation + weak constraint evidence
         own_sched_min = cap.total_scheduled_hours * 60.0
         own_starved_ratio = (
-            cap.starvation_loss_equiv_min / own_sched_min if own_sched_min > 0 else 0.0
+            (cap.starvation_loss_equiv_min / own_sched_min)
+            if (has_starvation_data and cap.starvation_loss_equiv_min is not None and own_sched_min > 0)
+            else 0.0
         )
-        has_growing_queue = trend.is_significant and trend.direction == "increasing"
+        has_growing_queue = trend_sig and trend_dir == "increasing"
         is_possible_victim = (
-            own_starved_ratio >= VICTIM_STARVED_RATIO_THRESHOLD
+            has_starvation_data
+            and own_starved_ratio >= VICTIM_STARVED_RATIO_THRESHOLD
             and util_level == "weak"
             and not has_growing_queue
         )
@@ -296,20 +322,20 @@ def detect_bottleneck(
             score += 10
             evidence_notes.append(f"Moderate utilization ({cap.utilization:.1f}% in 80-90%).")
 
-        if has_growing_queue:
+        if has_growing_queue and trend_slope is not None:
             score += 20
             evidence_notes.append(
-                f"Growing WIP queue before stage (+{trend.slope:.2f} units/shift, r={trend.correlation:.2f})."
+                f"Growing WIP queue before stage (+{trend_slope:.2f} units/shift, r={trend_corr:.2f})."
             )
 
-        if has_upstream_blocking:
+        if has_upstream_blocking and stages_sorted[idx - 1].blocking_loss_equiv_min is not None:
             score += 10
             evidence_notes.append(
                 f"Upstream stage '{stages_sorted[idx - 1].stage}' shows blocking "
                 f"({stages_sorted[idx - 1].blocking_loss_equiv_min:.1f} equiv. min)."
             )
 
-        if has_downstream_starvation:
+        if has_downstream_starvation and stages_sorted[idx + 1].starvation_loss_equiv_min is not None:
             score += 10
             evidence_notes.append(
                 f"Downstream stage '{stages_sorted[idx + 1].stage}' shows starvation "
@@ -327,9 +353,9 @@ def detect_bottleneck(
                 total_starvation_equiv_min=cap.starvation_loss_equiv_min,
                 total_blocking_equiv_min=cap.blocking_loss_equiv_min,
                 avg_queue_end=cap.avg_queue_end,
-                queue_trend_direction=trend.direction,
-                queue_trend_slope=trend.slope,
-                queue_trend_significant=trend.is_significant,
+                queue_trend_direction=trend_dir,
+                queue_trend_slope=trend_slope,
+                queue_trend_significant=trend_sig,
                 has_upstream_blocking=has_upstream_blocking,
                 has_downstream_starvation=has_downstream_starvation,
                 is_possible_victim=is_possible_victim,
@@ -427,6 +453,13 @@ def detect_bottleneck(
                 )
             )
 
+    if not has_sufficient_evidence:
+        finding_tier = "Insufficient Evidence"
+    elif selected.score >= 75:
+        finding_tier = "Confirmed"
+    else:
+        finding_tier = "Likely"
+
     return BottleneckResult(
         primary_bottleneck=selected.stage,
         effective_capacity=selected.effective_capacity,
@@ -440,4 +473,5 @@ def detect_bottleneck(
         secondary_constraints=secondary_constraints,
         stage_results=stage_results,
         warnings=warnings,
+        finding_tier=finding_tier,
     )

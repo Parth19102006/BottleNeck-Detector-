@@ -315,11 +315,12 @@ def _category_signal_and_reason(
             or "Slow Processing" in primary.secondary_causes
         )
         if not active:
+            spd_str = f"{primary.speed_loss:.2f} u/hr" if primary.speed_loss is not None else "unavailable"
             return (
                 False,
                 "",
                 "",
-                f"Speed loss at {primary.stage} ({primary.speed_loss:.2f} u/hr) is below significance.",
+                f"Speed loss at {primary.stage} ({spd_str}) is below significance or unavailable.",
             )
         why = (
             f"{primary.stage} is losing {primary.speed_loss:.2f} u/hr due to slower-than-standard "
@@ -337,11 +338,12 @@ def _category_signal_and_reason(
             or "Quality Loss" in primary.secondary_causes
         )
         if not active:
+            ql_str = f"{primary.quality_loss:.2f} u/hr" if primary.quality_loss is not None else "unavailable"
             return (
                 False,
                 "",
                 "",
-                f"Quality loss at {primary.stage} ({primary.quality_loss:.2f} u/hr) is below significance.",
+                f"Quality loss at {primary.stage} ({ql_str}) is below significance or unavailable.",
             )
         why = (
             f"{primary.stage} is losing {primary.quality_loss:.2f} u/hr to rejected units "
@@ -453,10 +455,18 @@ def recommend_fixes(
         )
 
     sched_min = cap_stage.total_scheduled_hours * 60.0
-    starved_ratio = primary.starvation_equiv_min / sched_min if sched_min > 0 else 0.0
-    blocked_ratio = primary.blocking_equiv_min / sched_min if sched_min > 0 else 0.0
-    has_starvation = starved_ratio >= FLOW_SIGNAL_RATIO_THRESHOLD
-    has_blocking = blocked_ratio >= FLOW_SIGNAL_RATIO_THRESHOLD
+    starved_ratio = (
+        primary.starvation_equiv_min / sched_min
+        if (primary.starvation_equiv_min is not None and sched_min > 0)
+        else 0.0
+    )
+    blocked_ratio = (
+        primary.blocking_equiv_min / sched_min
+        if (primary.blocking_equiv_min is not None and sched_min > 0)
+        else 0.0
+    )
+    has_starvation = primary.starvation_equiv_min is not None and starved_ratio >= FLOW_SIGNAL_RATIO_THRESHOLD
+    has_blocking = primary.blocking_equiv_min is not None and blocked_ratio >= FLOW_SIGNAL_RATIO_THRESHOLD
 
     candidates: list[tuple[int, Fix, str, str, str, str, str, str]] = []
     excluded: list[ExcludedFix] = []
@@ -466,12 +476,17 @@ def recommend_fixes(
         if fix.category in ("Starvation", "Blocking"):
             if fix.category == "Starvation":
                 if not has_starvation:
+                    stv_note = (
+                        "starvation data is unavailable"
+                        if primary.starvation_equiv_min is None
+                        else f"insufficient starvation evidence ({primary.starvation_equiv_min:.1f} equiv. min)"
+                    )
                     excluded.append(
                         ExcludedFix(
                             fix_id=fix.fix_id,
                             title=fix.title,
                             category=fix.category,
-                            reason=f"Insufficient starvation evidence at {primary.stage} ({primary.starvation_equiv_min:.1f} equiv. min).",
+                            reason=f"At {primary.stage}: {stv_note}.",
                         )
                     )
                     continue
@@ -509,12 +524,17 @@ def recommend_fixes(
                 )
             else:
                 if not has_blocking:
+                    blk_note = (
+                        "blocking data is unavailable"
+                        if primary.blocking_equiv_min is None
+                        else f"insufficient blocking evidence ({primary.blocking_equiv_min:.1f} equiv. min)"
+                    )
                     excluded.append(
                         ExcludedFix(
                             fix_id=fix.fix_id,
                             title=fix.title,
                             category=fix.category,
-                            reason=f"Insufficient blocking evidence at {primary.stage} ({primary.blocking_equiv_min:.1f} equiv. min).",
+                            reason=f"At {primary.stage}: {blk_note}.",
                         )
                     )
                     continue

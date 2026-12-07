@@ -1,4 +1,4 @@
-"""Capacity calculation engine for Bottleneck Doctor (Phase 2).
+"""Capacity calculation engine for Bottleneck Doctor (Phase 2 + P7.4 partial-signal support).
 
 Computes stage-level theoretical capacity, OEE-style efficiency factors
 (Availability, Performance, Quality), shift-weighted effective capacity,
@@ -11,10 +11,11 @@ Important semantic notes:
   elapsed wall-clock idle minutes. They are aggregated separately as
   ``starvation_loss_equiv_min`` and ``blocking_loss_equiv_min`` and are NEVER
   included in Availability or Downtime Loss.
+- When optional columns (cycle times, defects, starvation, blocking, queue_end)
+  are absent in ``DataProfile``, their dependent metrics are marked ``None``
+  (unavailable) rather than silently treated as zero or 100%.
 - Demand is intentionally NOT hardcoded or used here; structural capacity vs.
   demand analysis belongs to later phases.
-- Bottleneck identification, root-cause diagnosis, recommendations, and what-if
-  simulations are intentionally excluded from this module.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import pandas as pd
 
-from src.schema import validate
+from src.schema import DataProfile, validate
 
 
 @dataclass(frozen=True)
@@ -38,25 +39,25 @@ class StageCapacity:
     rated_rate: float
     rated_capacity: float
     availability: float
-    performance: float
-    quality: float
+    performance: float | None
+    quality: float | None
     effective_capacity: float
     gross_throughput: float
-    good_throughput: float
+    good_throughput: float | None
     utilization: float
     total_scheduled_hours: float
     total_units_processed: int
-    total_defects: int
-    good_units: int
+    total_defects: int | None
+    good_units: int | None
     avg_production_per_shift: float
     downtime_loss: float
-    speed_loss: float
-    quality_loss: float
+    speed_loss: float | None
+    quality_loss: float | None
     total_loss: float
     total_downtime_min: float
-    starvation_loss_equiv_min: float
-    blocking_loss_equiv_min: float
-    avg_queue_end: float
+    starvation_loss_equiv_min: float | None
+    blocking_loss_equiv_min: float | None
+    avg_queue_end: float | None
 
     def to_dict(self) -> dict[str, object]:
         """Return metrics as a plain dictionary."""
@@ -71,6 +72,7 @@ class LineCapacityResult:
     shift_count: int
     total_scheduled_hours: float
     warnings: list[str] = field(default_factory=list)
+    profile: DataProfile | None = None
 
     def to_dataframe(self) -> pd.DataFrame:
         """Convert stage-level metrics into a DataFrame ordered by stage_order."""
@@ -87,6 +89,7 @@ class LineCapacityResult:
 
 def _compute_stage_capacity(
     stage_df: pd.DataFrame,
+    profile: DataProfile,
     warnings: list[str],
 ) -> StageCapacity:
     """Compute aggregated capacity metrics for one production stage."""
@@ -102,8 +105,6 @@ def _compute_stage_capacity(
     downtime_min = stage_df["downtime_min"].astype(float)
     total_downtime_min = float(downtime_min.sum())
 
-    # Machines and rated rate: use direct value if consistent across shifts,
-    # otherwise use a scheduled-minutes-weighted average and record a warning.
     machines_series = stage_df["machines"].astype(float)
     rate_series = stage_df["rated_rate"].astype(float)
 
@@ -125,60 +126,82 @@ def _compute_stage_capacity(
             f"using scheduled-minutes-weighted average ({rated_rate:.2f} units/hr)."
         )
 
-    # Shift-level A, P, Q, rated capacity, effective capacity, and losses
     shift_rated_cap = machines_series * rate_series
     shift_avail = ((scheduled_min - downtime_min) / scheduled_min).clip(0.0, 1.0)
-    shift_perf = (stage_df["std_cycle_sec"] / stage_df["actual_cycle_sec"]).clip(upper=1.0)
+
+    if profile.has_cycle_times:
+        shift_perf = (stage_df["std_cycle_sec"] / stage_df["actual_cycle_sec"]).clip(upper=1.0)
+    else:
+        shift_perf = pd.Series(1.0, index=stage_df.index, dtype=float)
 
     units_series = stage_df["units_processed"].astype(float)
-    defects_series = stage_df["defects"].astype(float)
-    shift_qual = pd.Series(
-        np.where(units_series > 0.0, (units_series - defects_series) / units_series, 1.0),
-        index=stage_df.index,
-        dtype=float,
-    )
+    if profile.has_defects:
+        defects_series = stage_df["defects"].astype(float)
+        shift_qual = pd.Series(
+            np.where(units_series > 0.0, (units_series - defects_series) / units_series, 1.0),
+            index=stage_df.index,
+            dtype=float,
+        )
+    else:
+        shift_qual = pd.Series(1.0, index=stage_df.index, dtype=float)
 
     shift_eff_cap = shift_rated_cap * shift_avail * shift_perf * shift_qual
     shift_downtime_loss = shift_rated_cap * (1.0 - shift_avail)
     shift_speed_loss = shift_rated_cap * shift_avail * (1.0 - shift_perf)
     shift_quality_loss = shift_rated_cap * shift_avail * shift_perf * (1.0 - shift_qual)
 
-    # Period-level weighted capacity and loss metrics (weighted by shift scheduled hours)
     rated_capacity = float((shift_rated_cap * scheduled_hours).sum() / total_scheduled_hours)
     effective_capacity = float((shift_eff_cap * scheduled_hours).sum() / total_scheduled_hours)
     downtime_loss = float((shift_downtime_loss * scheduled_hours).sum() / total_scheduled_hours)
-    speed_loss = float((shift_speed_loss * scheduled_hours).sum() / total_scheduled_hours)
-    quality_loss = float((shift_quality_loss * scheduled_hours).sum() / total_scheduled_hours)
+    speed_loss: float | None = (
+        float((shift_speed_loss * scheduled_hours).sum() / total_scheduled_hours)
+        if profile.has_cycle_times
+        else None
+    )
+    quality_loss: float | None = (
+        float((shift_quality_loss * scheduled_hours).sum() / total_scheduled_hours)
+        if profile.has_defects
+        else None
+    )
     total_loss = rated_capacity - effective_capacity
 
-    # Period-level summary A, P, Q factors
-    availability = float(max(0.0, min(1.0, (total_scheduled_min - total_downtime_min) / total_scheduled_min)))
+    availability = float(
+        max(0.0, min(1.0, (total_scheduled_min - total_downtime_min) / total_scheduled_min))
+    )
 
-    theoretical_shift_cap = shift_rated_cap * scheduled_hours
-    total_theoretical_cap = float(theoretical_shift_cap.sum())
-    if total_theoretical_cap > 0.0:
-        performance = float((theoretical_shift_cap * shift_perf).sum() / total_theoretical_cap)
-    else:
-        performance = 0.0
+    performance: float | None = None
+    if profile.has_cycle_times:
+        theoretical_shift_cap = shift_rated_cap * scheduled_hours
+        total_theoretical_cap = float(theoretical_shift_cap.sum())
+        if total_theoretical_cap > 0.0:
+            performance = float((theoretical_shift_cap * shift_perf).sum() / total_theoretical_cap)
+        else:
+            performance = 0.0
 
     total_units = int(stage_df["units_processed"].sum())
-    total_defects = int(stage_df["defects"].sum())
-    good_units = total_units - total_defects
-    if total_units > 0:
-        quality = float(good_units / total_units)
-    else:
-        quality = 1.0
-        warnings.append(
-            f"Stage '{stage_name}' processed 0 total units; quality defaulted to 1.0."
-        )
-
-    # Throughput and Utilization (Utilization uses Good Throughput to match Effective Capacity)
     gross_throughput = float(total_units / total_scheduled_hours)
-    good_throughput = float(good_units / total_scheduled_hours)
     avg_production_per_shift = float(total_units / shift_count)
 
+    total_defects: int | None = None
+    good_units: int | None = None
+    quality: float | None = None
+    good_throughput: float | None = None
+
+    if profile.has_defects:
+        total_defects = int(stage_df["defects"].sum())
+        good_units = total_units - total_defects
+        if total_units > 0:
+            quality = float(good_units / total_units)
+        else:
+            quality = 1.0
+            warnings.append(
+                f"Stage '{stage_name}' processed 0 total units; quality defaulted to 1.0."
+            )
+        good_throughput = float(good_units / total_scheduled_hours)
+
+    throughput_for_util = good_throughput if good_throughput is not None else gross_throughput
     if effective_capacity > 0.0:
-        utilization = float((good_throughput / effective_capacity) * 100.0)
+        utilization = float((throughput_for_util / effective_capacity) * 100.0)
         if utilization > 100.0:
             warnings.append(
                 f"Stage '{stage_name}' utilization is {utilization:.1f}% (>100%), "
@@ -192,10 +215,15 @@ def _compute_stage_capacity(
                 f"{total_units} units; utilization set to 0.0%."
             )
 
-    # Starvation & Blocking (capacity-equivalent lost minutes, aggregated separately)
-    starvation_loss_equiv_min = float(stage_df["starved_min"].sum())
-    blocking_loss_equiv_min = float(stage_df["blocked_min"].sum())
-    avg_queue_end = float(stage_df["queue_end"].mean())
+    starvation_loss_equiv_min = (
+        float(stage_df["starved_min"].sum()) if profile.has_starvation else None
+    )
+    blocking_loss_equiv_min = (
+        float(stage_df["blocked_min"].sum()) if profile.has_blocking else None
+    )
+    avg_queue_end = (
+        float(stage_df["queue_end"].mean()) if profile.has_queue_end else None
+    )
 
     return StageCapacity(
         stage=stage_name,
@@ -228,23 +256,28 @@ def _compute_stage_capacity(
 
 
 def calculate_capacity(df: pd.DataFrame) -> LineCapacityResult:
-    """Validate production data and compute capacity metrics for each stage.
+    """Validate production data and compute capacity metrics for each stage."""
+    val_res = validate(df)
+    clean_df = val_res.raise_if_invalid()
+    assert val_res.profile is not None
+    profile = val_res.profile
 
-    Parameters
-    ----------
-    df:
-        Production DataFrame matching the Phase 1 schema. Validation is
-        delegated to ``src.schema.validate``; invalid data raises
-        ``DataValidationError``.
-    """
-    clean_df = validate(df).raise_if_invalid()
     warnings: list[str] = []
+    if not profile.has_cycle_times:
+        warnings.append(
+            "Cycle-time columns are unavailable; Performance and Speed Loss are marked unavailable."
+        )
+    if not profile.has_defects:
+        warnings.append(
+            "Defects column is unavailable; Quality, Good Throughput, and Quality Loss are marked "
+            "unavailable (utilization uses Gross Throughput)."
+        )
 
     stage_groups = sorted(
         clean_df.groupby("stage_order", sort=True),
         key=lambda item: int(item[0]),
     )
-    stages = [_compute_stage_capacity(group, warnings) for _, group in stage_groups]
+    stages = [_compute_stage_capacity(group, profile, warnings) for _, group in stage_groups]
 
     shift_count = int(clean_df[["shift_date", "shift_id"]].drop_duplicates().shape[0])
     total_scheduled_hours = float(
@@ -256,4 +289,5 @@ def calculate_capacity(df: pd.DataFrame) -> LineCapacityResult:
         shift_count=shift_count,
         total_scheduled_hours=total_scheduled_hours,
         warnings=warnings,
+        profile=profile,
     )

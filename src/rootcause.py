@@ -49,22 +49,22 @@ class StageRootCause:
     secondary_causes: list[str]
     evidence_strength: str  # "High" | "Medium" | "Low"
     downtime_loss: float
-    speed_loss: float
-    quality_loss: float
+    speed_loss: float | None
+    quality_loss: float | None
     total_operational_loss: float
     downtime_loss_pct: float
-    speed_loss_pct: float
-    quality_loss_pct: float
+    speed_loss_pct: float | None
+    quality_loss_pct: float | None
     scheduled_downtime_pct: float
-    avg_std_cycle_sec: float
-    avg_actual_cycle_sec: float
-    defect_rate_pct: float
+    avg_std_cycle_sec: float | None
+    avg_actual_cycle_sec: float | None
+    defect_rate_pct: float | None
     demand_per_hr: float | None
     demand_available: bool
     structural_gap_units_hr: float | None
     structural_gap_pct: float | None
-    starvation_equiv_min: float
-    blocking_equiv_min: float
+    starvation_equiv_min: float | None
+    blocking_equiv_min: float | None
     supporting_evidence: list[str] = field(default_factory=list)
     flow_evidence_notes: list[str] = field(default_factory=list)
 
@@ -108,28 +108,41 @@ def _analyze_stage_root_cause(
 ) -> StageRootCause:
     """Compute root-cause breakdown and supporting evidence for one stage."""
     stage_rows = clean_df[clean_df["stage"] == cap.stage]
-    avg_std_cycle = float(stage_rows["std_cycle_sec"].mean())
-    avg_actual_cycle = float(stage_rows["actual_cycle_sec"].mean())
+    avg_std_cycle: float | None = (
+        float(stage_rows["std_cycle_sec"].mean())
+        if cap.speed_loss is not None and stage_rows["std_cycle_sec"].notna().all()
+        else None
+    )
+    avg_actual_cycle: float | None = (
+        float(stage_rows["actual_cycle_sec"].mean())
+        if cap.speed_loss is not None and stage_rows["actual_cycle_sec"].notna().all()
+        else None
+    )
 
     total_sched_min = cap.total_scheduled_hours * 60.0
     scheduled_downtime_pct = (
         (cap.total_downtime_min / total_sched_min) * 100.0 if total_sched_min > 0 else 0.0
     )
-    defect_rate_pct = (
-        (cap.total_defects / cap.total_units_processed) * 100.0
-        if cap.total_units_processed > 0
-        else 0.0
-    )
+    defect_rate_pct: float | None = None
+    if cap.total_defects is not None:
+        defect_rate_pct = (
+            (cap.total_defects / cap.total_units_processed) * 100.0
+            if cap.total_units_processed > 0
+            else 0.0
+        )
 
-    total_op_loss = cap.downtime_loss + cap.speed_loss + cap.quality_loss
+    speed_val = cap.speed_loss if cap.speed_loss is not None else 0.0
+    quality_val = cap.quality_loss if cap.quality_loss is not None else 0.0
+    total_op_loss = cap.downtime_loss + speed_val + quality_val
+
     if total_op_loss > 0.0:
         downtime_pct = (cap.downtime_loss / total_op_loss) * 100.0
-        speed_pct = (cap.speed_loss / total_op_loss) * 100.0
-        quality_pct = (cap.quality_loss / total_op_loss) * 100.0
+        speed_pct: float | None = (speed_val / total_op_loss) * 100.0 if cap.speed_loss is not None else None
+        quality_pct: float | None = (quality_val / total_op_loss) * 100.0 if cap.quality_loss is not None else None
     else:
         downtime_pct = 0.0
-        speed_pct = 0.0
-        quality_pct = 0.0
+        speed_pct = 0.0 if cap.speed_loss is not None else None
+        quality_pct = 0.0 if cap.quality_loss is not None else None
 
     demand_available = demand_per_hr is not None
     structural_gap_units_hr: float | None = None
@@ -170,7 +183,7 @@ def _analyze_stage_root_cause(
             )
         )
 
-    if cap.speed_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+    if cap.speed_loss is not None and cap.speed_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
         contributions.append(
             CauseContribution(
                 category="Slow Processing",
@@ -183,7 +196,7 @@ def _analyze_stage_root_cause(
             )
         )
 
-    if cap.quality_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
+    if cap.quality_loss is not None and cap.quality_loss >= MIN_ACTIVE_LOSS_UNITS_HR:
         contributions.append(
             CauseContribution(
                 category="Quality Loss",
@@ -227,12 +240,12 @@ def _analyze_stage_root_cause(
 
     # Starvation and blocking as supporting material-flow evidence only
     flow_notes: list[str] = []
-    if cap.starvation_loss_equiv_min > 0.0:
+    if cap.starvation_loss_equiv_min is not None and cap.starvation_loss_equiv_min > 0.0:
         flow_notes.append(
             f"Starvation signal: {cap.starvation_loss_equiv_min:.1f} equivalent minutes "
             "(upstream supply restriction, not equipment downtime)."
         )
-    if cap.blocking_loss_equiv_min > 0.0:
+    if cap.blocking_loss_equiv_min is not None and cap.blocking_loss_equiv_min > 0.0:
         flow_notes.append(
             f"Blocking signal: {cap.blocking_loss_equiv_min:.1f} equivalent minutes "
             "(downstream buffer restriction, not equipment downtime)."
@@ -324,13 +337,13 @@ def analyze_root_cause(
     primary_idx = next(
         i for i, s in enumerate(stage_analyses) if s.stage == primary_analysis.stage
     )
-    if primary_idx > 0 and stage_analyses[primary_idx - 1].blocking_equiv_min > 0:
+    if primary_idx > 0 and stage_analyses[primary_idx - 1].blocking_equiv_min is not None and stage_analyses[primary_idx - 1].blocking_equiv_min > 0:
         up = stage_analyses[primary_idx - 1]
         supporting_evidence.append(
             f"Upstream stage '{up.stage}' recorded {up.blocking_equiv_min:.1f} "
             "blocking equivalent minutes."
         )
-    if primary_idx < len(stage_analyses) - 1 and stage_analyses[primary_idx + 1].starvation_equiv_min > 0:
+    if primary_idx < len(stage_analyses) - 1 and stage_analyses[primary_idx + 1].starvation_equiv_min is not None and stage_analyses[primary_idx + 1].starvation_equiv_min > 0:
         dn = stage_analyses[primary_idx + 1]
         supporting_evidence.append(
             f"Downstream stage '{dn.stage}' recorded {dn.starvation_equiv_min:.1f} "

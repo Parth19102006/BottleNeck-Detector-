@@ -23,8 +23,9 @@ from src.importer import (
     import_production_data,
     suggest_column_mapping,
 )
+from src.quality import DataQualityReport, assess_data_quality
 from src.rootcause import RootCauseResult, analyze_root_cause
-from src.schema import MAX_ROWS
+from src.schema import MAX_ROWS, validate
 from src.simulator import SimulationAssumption, get_default_assumption, simulate_fix
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -547,6 +548,26 @@ def render_data_section(
             st.dataframe(map_df, use_container_width=True, hide_index=True)
 
     if df_input is not None:
+        val_for_dq = (
+            import_res.validation_result
+            if (import_res is not None and import_res.validation_result is not None)
+            else validate(df_input)
+        )
+        if val_for_dq.ok:
+            dq: DataQualityReport = assess_data_quality(val_for_dq)
+            with st.container(border=True):
+                q1, q2, q3, q4 = st.columns(4, gap="small")
+                q1.metric("Data Quality Grade", dq.quality_grade)
+                q2.metric("Schema Completeness", f"{dq.completeness_pct:.0f}%")
+                q3.metric("Shifts / Stages", f"{dq.shift_count} / {dq.stage_count}")
+                q4.metric(
+                    "Missing Optional Signals",
+                    ", ".join(dq.missing_signals) if dq.missing_signals else "None",
+                )
+                st.caption(dq.summary)
+                for finding in dq.suspicious_findings:
+                    st.warning(finding)
+
         st.write(f"Showing canonical preview ({len(df_input)} rows, {len(df_input.columns)} columns):")
         st.dataframe(df_input.head(20), use_container_width=True, hide_index=True)
 
@@ -574,29 +595,50 @@ def render_capacity_section(cap_result: LineCapacityResult) -> None:
             "Machines": cap_df["machines"].round(2),
             "Rated Capacity (u/hr)": cap_df["rated_capacity"].round(2),
             "Availability (%)": (cap_df["availability"] * 100.0).round(1),
-            "Performance (%)": (cap_df["performance"] * 100.0).round(1),
-            "Quality (%)": (cap_df["quality"] * 100.0).round(1),
+            "Performance (%)": [
+                round(v * 100.0, 1) if pd.notna(v) else "Unavailable"
+                for v in cap_df["performance"]
+            ],
+            "Quality (%)": [
+                round(v * 100.0, 1) if pd.notna(v) else "Unavailable"
+                for v in cap_df["quality"]
+            ],
             "Effective Capacity (u/hr)": cap_df["effective_capacity"].round(2),
             "Gross Throughput (u/hr)": cap_df["gross_throughput"].round(2),
-            "Good Throughput (u/hr)": cap_df["good_throughput"].round(2),
+            "Good Throughput (u/hr)": [
+                round(v, 2) if pd.notna(v) else "Unavailable"
+                for v in cap_df["good_throughput"]
+            ],
             "Utilization (%)": cap_df["utilization"].round(1),
-            "Good Units": cap_df["good_units"],
-            "Starvation Loss (Equivalent Minutes)": cap_df["starvation_loss_equiv_min"].round(1),
-            "Blocking Loss (Equivalent Minutes)": cap_df["blocking_loss_equiv_min"].round(1),
+            "Good Units": [
+                int(v) if pd.notna(v) else "Unavailable"
+                for v in cap_df["good_units"]
+            ],
+            "Starvation Loss (Equivalent Minutes)": [
+                round(v, 1) if pd.notna(v) else "Unavailable"
+                for v in cap_df["starvation_loss_equiv_min"]
+            ],
+            "Blocking Loss (Equivalent Minutes)": [
+                round(v, 1) if pd.notna(v) else "Unavailable"
+                for v in cap_df["blocking_loss_equiv_min"]
+            ],
         }
     )
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
     col_c1, col_c2 = st.columns(2, gap="medium")
     with col_c1:
-        fig_cap = go.Figure(
-            data=[
-                go.Bar(name="Rated Capacity", x=cap_df["stage"], y=cap_df["rated_capacity"]),
-                go.Bar(name="Effective Capacity", x=cap_df["stage"], y=cap_df["effective_capacity"]),
+        cap_bars = [
+            go.Bar(name="Rated Capacity", x=cap_df["stage"], y=cap_df["rated_capacity"]),
+            go.Bar(name="Effective Capacity", x=cap_df["stage"], y=cap_df["effective_capacity"]),
+            go.Bar(name="Gross Throughput", x=cap_df["stage"], y=cap_df["gross_throughput"]),
+        ]
+        if cap_df["good_throughput"].notna().all():
+            cap_bars.insert(
+                2,
                 go.Bar(name="Good Throughput", x=cap_df["stage"], y=cap_df["good_throughput"]),
-                go.Bar(name="Gross Throughput", x=cap_df["stage"], y=cap_df["gross_throughput"]),
-            ]
-        )
+            )
+        fig_cap = go.Figure(data=cap_bars)
         fig_cap.update_layout(
             title="Capacity vs. Throughput (units/hr)",
             barmode="group",
@@ -606,13 +648,14 @@ def render_capacity_section(cap_result: LineCapacityResult) -> None:
         st.plotly_chart(fig_cap, use_container_width=True)
 
     with col_c2:
-        fig_loss = go.Figure(
-            data=[
-                go.Bar(name="Downtime Loss", x=cap_df["stage"], y=cap_df["downtime_loss"]),
-                go.Bar(name="Speed Loss", x=cap_df["stage"], y=cap_df["speed_loss"]),
-                go.Bar(name="Quality Loss", x=cap_df["stage"], y=cap_df["quality_loss"]),
-            ]
-        )
+        loss_bars = [
+            go.Bar(name="Downtime Loss", x=cap_df["stage"], y=cap_df["downtime_loss"]),
+        ]
+        if cap_df["speed_loss"].notna().all():
+            loss_bars.append(go.Bar(name="Speed Loss", x=cap_df["stage"], y=cap_df["speed_loss"]))
+        if cap_df["quality_loss"].notna().all():
+            loss_bars.append(go.Bar(name="Quality Loss", x=cap_df["stage"], y=cap_df["quality_loss"]))
+        fig_loss = go.Figure(data=loss_bars)
         fig_loss.update_layout(
             title="Theoretical Production Loss Breakdown (units/hr)",
             barmode="stack",
@@ -648,8 +691,8 @@ def render_detection_section(det_result: BottleneckResult) -> None:
         f"{det_result.utilization:.1f}%" if det_result.utilization is not None else "—",
     )
     m4.metric(
-        "Heuristic Confidence",
-        f"{det_result.confidence_score}/100 ({det_result.confidence_label})",
+        "Finding / Confidence",
+        f"{det_result.finding_tier} · {det_result.confidence_score}/100 ({det_result.confidence_label})",
     )
 
     if not det_result.has_sufficient_evidence:
@@ -685,7 +728,10 @@ def render_detection_section(det_result: BottleneckResult) -> None:
             "Effective Cap (u/hr)": det_df["effective_capacity"].round(2),
             "Utilization (%)": det_df["utilization"].round(1),
             "Queue Trend": det_df["queue_trend_direction"],
-            "Queue Slope (u/shift)": det_df["queue_trend_slope"].round(2),
+            "Queue Slope (u/shift)": [
+                round(v, 2) if pd.notna(v) else "Unavailable"
+                for v in det_df["queue_trend_slope"]
+            ],
             "Upstream Blocking": det_df["has_upstream_blocking"],
             "Downstream Starvation": det_df["has_downstream_starvation"],
             "Victim Flag": det_df["is_possible_victim"],
@@ -739,8 +785,14 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
 
     col_c1, col_c2 = st.columns(2, gap="medium")
     with col_c1:
-        loss_labels = ["Downtime Loss", "Speed Loss", "Quality Loss"]
-        loss_values = [primary.downtime_loss, primary.speed_loss, primary.quality_loss]
+        loss_labels = ["Downtime Loss"]
+        loss_values = [primary.downtime_loss]
+        if primary.speed_loss is not None:
+            loss_labels.append("Speed Loss")
+            loss_values.append(primary.speed_loss)
+        if primary.quality_loss is not None:
+            loss_labels.append("Quality Loss")
+            loss_values.append(primary.quality_loss)
         if primary.structural_gap_units_hr is not None and primary.structural_gap_units_hr > 0:
             loss_labels.append("Structural Gap")
             loss_values.append(primary.structural_gap_units_hr)
