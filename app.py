@@ -1,4 +1,4 @@
-"""Bottleneck Doctor - Streamlit application (Phase 5: Solution Recommendations)."""
+"""Bottleneck Doctor - Streamlit application (Phase 6: What-If Simulation & ROI)."""
 
 from pathlib import Path
 
@@ -8,10 +8,12 @@ import streamlit as st
 
 from src.capacity import calculate_capacity
 from src.detection import detect_bottleneck
+from src.economics import FinancialInputs, estimate_financial_impact
 from src.fixes import recommend_fixes
 from src.generator import SCENARIOS
 from src.rootcause import analyze_root_cause
 from src.schema import load_csv
+from src.simulator import SimulationAssumption, get_default_assumption, simulate_fix
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SCENARIO_FILES = {
@@ -201,7 +203,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Under Development · Phase 5 (Solution Recommendations)</span>
+            <span>Phase 6 Complete · End-to-End Bottleneck Analytics</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -806,12 +808,255 @@ def render_recommendations_section() -> None:
             st.caption(f"Ranking rationale: {rec.ranking_reason}")
 
 
+def render_simulation_section() -> None:
+    """Render Phase 6.1 & 6.2 what-if simulation and ROI estimation."""
+    st.markdown(
+        '<div class="section-heading">What-If Simulation &amp; Financial Impact</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Simulate applying a recommended intervention with explicit operational and "
+        "financial assumptions. Throughput estimates are capacity-based upper bounds, "
+        "not guaranteed shop-floor output."
+    )
+
+    source_mode = st.radio(
+        "Data source",
+        options=["Preloaded Scenario", "Uploaded CSV"],
+        horizontal=True,
+        key="sim_source_mode",
+    )
+
+    df_input: pd.DataFrame | None = None
+    demand_per_hr: float | None = None
+
+    if source_mode == "Preloaded Scenario":
+        scenario_key = st.selectbox(
+            "Select a preloaded scenario",
+            options=list(SCENARIO_FILES.keys()),
+            format_func=lambda k: SCENARIOS[k].title,
+            key="sim_scenario_select",
+        )
+        csv_path = SCENARIO_FILES[scenario_key]
+        if csv_path.exists():
+            df_input = pd.read_csv(csv_path)
+            demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
+    else:
+        col_u, col_d = st.columns([2, 1], gap="medium")
+        with col_u:
+            uploaded = st.file_uploader(
+                "Upload a validated production CSV",
+                type=["csv"],
+                key="sim_uploader",
+            )
+        with col_d:
+            provide_demand = st.checkbox(
+                "Provide demand (units/hr)", value=False, key="sim_has_demand"
+            )
+            if provide_demand:
+                demand_per_hr = st.number_input(
+                    "Target demand (units/hr)",
+                    min_value=1.0,
+                    value=80.0,
+                    step=5.0,
+                    key="sim_demand_input",
+                )
+        if uploaded is not None:
+            res = load_csv(uploaded)
+            if res.ok:
+                df_input = res.data
+            else:
+                st.error("Validation failed:")
+                for err in res.errors:
+                    st.markdown(f"- {err}")
+
+    if df_input is None:
+        return
+
+    cap_result = calculate_capacity(df_input)
+    det_result = detect_bottleneck(df_input, cap_result)
+    rc_result = analyze_root_cause(
+        df_input, cap_result, det_result, demand_per_hr=demand_per_hr
+    )
+    fix_result = recommend_fixes(df_input, cap_result, det_result, rc_result)
+
+    if not fix_result.recommendations:
+        st.info("No actionable recommendations are available to simulate for this dataset.")
+        return
+
+    rec_idx = st.selectbox(
+        "Select a recommended intervention to simulate",
+        options=list(range(len(fix_result.recommendations))),
+        format_func=lambda i: (
+            f"#{fix_result.recommendations[i].rank} · "
+            f"{fix_result.recommendations[i].title} "
+            f"({fix_result.recommendations[i].target_stage})"
+        ),
+        key="sim_rec_select",
+    )
+    selected_rec = fix_result.recommendations[rec_idx]
+    default_assump = get_default_assumption(selected_rec.fix_id)
+
+    st.markdown("**Intervention & Financial Assumptions**")
+    col_a, col_f1, col_f2, col_f3, col_f4 = st.columns(5, gap="small")
+    with col_a:
+        if default_assump.parameter_name == "additional_machines":
+            assump_val = float(
+                st.number_input(
+                    f"Additional machines",
+                    min_value=0,
+                    max_value=10,
+                    value=int(default_assump.value),
+                    step=1,
+                    key=f"sim_val_{selected_rec.fix_id}",
+                )
+            )
+        elif default_assump.parameter_name in ("cycle_time_reduction_pct", "workload_relief_pct"):
+            assump_val = st.number_input(
+                f"{default_assump.parameter_name} (%)",
+                min_value=0.0,
+                max_value=95.0,
+                value=float(default_assump.value),
+                step=5.0,
+                key=f"sim_val_{selected_rec.fix_id}",
+            )
+        else:
+            assump_val = st.number_input(
+                f"{default_assump.parameter_name} ({default_assump.unit})",
+                min_value=0.0,
+                max_value=100.0,
+                value=float(default_assump.value),
+                step=5.0,
+                key=f"sim_val_{selected_rec.fix_id}",
+            )
+    with col_f1:
+        margin = st.number_input(
+            "Margin ($/unit)", min_value=0.5, value=25.0, step=5.0, key="fin_margin"
+        )
+    with col_f2:
+        op_hours = st.number_input(
+            "Hours / Year", min_value=100.0, value=4000.0, step=250.0, key="fin_hours"
+        )
+    with col_f3:
+        impl_cost = st.number_input(
+            "Impl. Cost ($)", min_value=0.0, value=40000.0, step=5000.0, key="fin_cost"
+        )
+    with col_f4:
+        realization = st.number_input(
+            "Realization (0-1)",
+            min_value=0.1,
+            max_value=1.0,
+            value=0.85,
+            step=0.05,
+            key="fin_realization",
+        )
+
+    custom_assump = SimulationAssumption(
+        fix_id=selected_rec.fix_id,
+        parameter_name=default_assump.parameter_name,
+        value=assump_val,
+        unit=default_assump.unit,
+        description=default_assump.description,
+    )
+    sim_res = simulate_fix(
+        df_input,
+        cap_result,
+        det_result,
+        selected_rec,
+        assumption=custom_assump,
+        demand_per_hr=demand_per_hr,
+    )
+    fin_res = estimate_financial_impact(
+        sim_res,
+        FinancialInputs(
+            contribution_margin_per_unit=margin,
+            operating_hours_per_year=op_hours,
+            implementation_cost=impl_cost,
+            realization_factor=realization,
+        ),
+    )
+
+    for warn in fin_res.warnings:
+        st.warning(warn)
+
+    c1, c2, c3, c4 = st.columns(4, gap="medium")
+    c1.metric(
+        "Line Capacity",
+        f"{sim_res.simulated_line_capacity:.2f} u/hr",
+        delta=f"{sim_res.capacity_gain_units_hr:+.2f} u/hr",
+    )
+    if sim_res.estimated_upper_bound_throughput is not None:
+        c2.metric(
+            "Upper-Bound Throughput",
+            f"{sim_res.estimated_upper_bound_throughput:.2f} u/hr",
+            delta=f"{sim_res.estimated_upper_bound_gain:+.2f} u/hr ({sim_res.estimated_pct_improvement:+.1f}%)",
+        )
+    else:
+        c2.metric("Upper-Bound Throughput", "Unavailable")
+    c3.metric(
+        "Capacity Constraint",
+        f"{sim_res.original_capacity_constraint} → {sim_res.simulated_capacity_constraint}",
+        delta="Shifted" if sim_res.capacity_constraint_shifted else "Unchanged",
+    )
+    c4.metric(
+        "Diagnosed Bottleneck",
+        f"{sim_res.original_diagnosed_bottleneck} → {sim_res.simulated_diagnosed_bottleneck}",
+        delta="Shifted" if sim_res.diagnosed_bottleneck_shifted else "Unchanged",
+    )
+
+    if fin_res.is_quantifiable:
+        f1, f2, f3, f4 = st.columns(4, gap="medium")
+        f1.metric("Annual Additional Units", f"{fin_res.annual_additional_units:,.0f}")
+        f2.metric("Annual Net Benefit", f"${fin_res.annual_net_benefit:,.0f}")
+        f3.metric(
+            "Estimated 1st-Year ROI",
+            f"{fin_res.roi_pct:.1f}%" if fin_res.roi_pct is not None else "N/A ($0 cost)",
+        )
+        f4.metric(
+            "Payback Period",
+            f"{fin_res.payback_months:.1f} mo"
+            if fin_res.payback_months is not None
+            else "Not achievable",
+        )
+
+    sim_df = sim_res.to_dataframe()
+    fig_sim = go.Figure(
+        data=[
+            go.Bar(
+                name="Original Effective Capacity",
+                x=sim_df["stage"],
+                y=sim_df["original_effective_capacity"],
+            ),
+            go.Bar(
+                name="Simulated Effective Capacity",
+                x=sim_df["stage"],
+                y=sim_df["simulated_effective_capacity"],
+            ),
+        ]
+    )
+    fig_sim.update_layout(
+        title="Stage Effective Capacity: Original vs. Simulated (units/hr)",
+        barmode="group",
+        height=360,
+        margin=dict(l=20, r=20, t=45, b=20),
+    )
+    st.plotly_chart(fig_sim, use_container_width=True)
+
+
 def main() -> None:
     """Entry point for the Bottleneck Doctor Streamlit application."""
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    tab_overview, tab_data, tab_capacity, tab_detection, tab_rc, tab_fixes = st.tabs(
+    (
+        tab_overview,
+        tab_data,
+        tab_capacity,
+        tab_detection,
+        tab_rc,
+        tab_fixes,
+        tab_sim,
+    ) = st.tabs(
         [
             "Overview",
             "Data",
@@ -819,6 +1064,7 @@ def main() -> None:
             "Bottleneck Detection",
             "Root Cause Analysis",
             "Solution Recommendations",
+            "What-If Simulation & ROI",
         ]
     )
 
@@ -842,10 +1088,13 @@ def main() -> None:
     with tab_fixes:
         render_recommendations_section()
 
+    with tab_sim:
+        render_simulation_section()
+
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phase 5 Solution Recommendations · What-if simulation and ROI estimation will be added in Phase 6."
+        "Bottleneck Doctor · Phases 0–6 Complete · Decision-support workspace for manufacturing bottleneck analysis."
         "</p>",
         unsafe_allow_html=True,
     )

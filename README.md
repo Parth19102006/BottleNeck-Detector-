@@ -35,11 +35,24 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 6.1 — What-If Simulation Engine (Under Development)**
+**Phase 6.2 — Financial Impact / ROI Engine & Simulation Dashboard (Complete)**
 
-Phase 6.1 adds `src/simulator.py` and unit/integration tests (`tests/test_simulator.py`). Financial ROI, cost/payback calculations, and the simulation dashboard tab are planned for Phase 6.2.
+Phase 6.2 adds `src/economics.py`, unit and integration tests (`tests/test_economics.py`), and the **What-If Simulation & ROI** tab in `app.py`.
 
 > **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+
+---
+
+## Financial Impact & ROI Engine (`src/economics.py`)
+
+`estimate_financial_impact(simulation_result, inputs)` translates quantified capacity-based upper-bound throughput gains into conservative annual financial estimates using user-supplied `FinancialInputs`:
+
+- **Realized Gain (units/hr):** `estimated_upper_bound_gain × realization_factor` (default `0.85`).
+- **Annual Additional Units:** `realized_gain_units_hr × operating_hours_per_year`.
+- **Annual Net Benefit ($):** `(annual_additional_units × contribution_margin_per_unit) - annual_operating_cost`.
+- **1st-Year ROI (%):** `((annual_net_benefit - implementation_cost) / implementation_cost) × 100` (undefined when `implementation_cost == 0`).
+- **Payback Period (months):** `implementation_cost / (annual_net_benefit / 12)` when `annual_net_benefit > 0`.
+- **Unquantifiable Interventions:** Interventions where `estimated_upper_bound_gain is None` (e.g., `uc_extra_shift`, `uc_redistribute`, starvation/blocking fixes) return `is_quantifiable=False` and `None` for financial benefit fields rather than fabricating ROI.
 
 ---
 
