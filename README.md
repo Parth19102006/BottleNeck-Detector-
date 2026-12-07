@@ -35,11 +35,21 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 6.2 — Financial Impact / ROI Engine & Simulation Dashboard (Complete)**
+**Phase 6.3 — Integrated Dashboard & End-to-End Verification (Complete)**
 
-Phase 6.2 adds `src/economics.py`, unit and integration tests (`tests/test_economics.py`), and the **What-If Simulation & ROI** tab in `app.py`.
+All analytical modules (`schema`, `generator`, `capacity`, `detection`, `rootcause`, `fixes`, `simulator`, `economics`) are integrated into `app.py` with a single shared dataset and demand selector so all tabs remain synchronized.
 
-> **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records.
+> **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records. The application has not been validated on real industrial production data.
+
+### Dashboard Workflow (`streamlit run app.py`)
+
+1. **Active Data Source & Demand:** Select a preloaded synthetic scenario (`breakdown`, `slow_tooling`, `under_capacity`) or upload a custom CSV in the top control bar, and optionally provide target demand (`units/hr`) for uploaded data.
+2. **Data Tab:** Preview the active dataset, inspect validation errors/warnings, or download `data/template.csv`.
+3. **Capacity Tab:** Review stage-level Availability, Performance, Quality, Effective Capacity, Gross/Good Throughput, Utilization, and loss breakdowns.
+4. **Bottleneck Detection Tab:** Inspect the primary bottleneck, heuristic confidence score, selection reasons, secondary constraints, and possible victim stages.
+5. **Root Cause Analysis Tab:** Review dominant and secondary causes alongside downtime, speed, quality, and structural demand gaps.
+6. **Solution Recommendations Tab:** Review ranked interventions with target stage/buffer, supporting signals, and tentative flags.
+7. **What-If Simulation & ROI Tab:** Customize intervention assumptions, inspect capacity constraint vs. diagnosed bottleneck shifts, and estimate financial impact (`INR` default or `USD`) when demand is available.
 
 ---
 

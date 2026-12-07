@@ -1,4 +1,4 @@
-"""Bottleneck Doctor - Streamlit application (Phase 6: What-If Simulation & ROI)."""
+"""Bottleneck Doctor - Integrated Streamlit Application (Phases 0-6)."""
 
 from pathlib import Path
 
@@ -6,13 +6,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.capacity import calculate_capacity
-from src.detection import detect_bottleneck
+from src.capacity import LineCapacityResult, calculate_capacity
+from src.detection import BottleneckResult, detect_bottleneck
 from src.economics import SUPPORTED_CURRENCIES, FinancialInputs, estimate_financial_impact
-from src.fixes import recommend_fixes
+from src.fixes import RecommendationResult, recommend_fixes
 from src.generator import SCENARIOS
-from src.rootcause import analyze_root_cause
-from src.schema import load_csv
+from src.rootcause import RootCauseResult, analyze_root_cause
+from src.schema import ValidationResult, load_csv
 from src.simulator import SimulationAssumption, get_default_assumption, simulate_fix
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -163,55 +163,55 @@ CUSTOM_CSS = """
 
 FEATURES = [
     {
-        "tag": "Module 01 · Planned",
+        "tag": "Module 01 · Active",
         "title": "Bottleneck Detection",
         "description": (
             "Pinpoint the exact workstation or process stage constraining overall "
-            "line throughput using cycle time, utilization, and queue behavior."
+            "line throughput using effective capacity, utilization, and queue trends."
         ),
     },
     {
-        "tag": "Module 02 · Planned",
+        "tag": "Module 02 · Active",
         "title": "Root Cause Analysis",
         "description": (
             "Diagnose why a constraint is occurring—distinguishing between "
-            "equipment downtime, changeover losses, scrap, and staffing gaps."
+            "downtime, slow processing, quality loss, and structural under-capacity."
         ),
     },
     {
-        "tag": "Module 03 · Planned",
+        "tag": "Module 03 · Active",
         "title": "Smart Recommendations",
         "description": (
             "Surface targeted operational and engineering interventions ranked "
-            "by expected throughput recovery and implementation feasibility."
+            "by diagnostic relevance and supporting operational signals."
         ),
     },
     {
-        "tag": "Module 04 · Planned",
+        "tag": "Module 04 · Active",
         "title": "What-if Simulation",
         "description": (
-            "Model proposed changes before floor execution, estimate financial "
-            "impact, and anticipate where the next bottleneck will shift."
+            "Model proposed changes before floor execution, estimate demand-aware "
+            "financial impact, and anticipate constraint shifts."
         ),
     },
 ]
 
 
 def render_hero() -> None:
-    """Render the application header, development status indicator, and intro."""
+    """Render the application header, status indicator, and intro."""
     st.markdown(
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Phase 6 Complete · End-to-End Bottleneck Analytics</span>
+            <span>Integrated Analytics · Phases 0–6</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
         <p class="hero-intro">
             Bottleneck Doctor is a decision-support workspace built for production managers
-            and manufacturing engineers. It is designed to turn operational line data into
-            clear constraint diagnostics, actionable improvement options, and pre-deployment
-            impact estimates.
+            and manufacturing engineers. It turns shift-level operational data into
+            clear constraint diagnostics, ranked improvement options, and pre-deployment
+            what-if and financial impact estimates.
         </p>
         """,
         unsafe_allow_html=True,
@@ -219,17 +219,16 @@ def render_hero() -> None:
 
 
 def render_planned_capabilities() -> None:
-    """Render the overview of planned application capabilities and feature cards."""
+    """Render the overview of application capabilities and feature cards."""
     st.markdown(
-        '<div class="section-heading">Planned Capabilities</div>',
+        '<div class="section-heading">Capabilities</div>',
         unsafe_allow_html=True,
     )
     st.write(
-        "Once complete, Bottleneck Doctor will guide teams through a structured "
-        "continuous-improvement loop: identifying the primary line constraint, "
+        "Bottleneck Doctor guides teams through a structured continuous-improvement "
+        "loop: measuring stage capacity, identifying the primary line constraint, "
         "diagnosing its underlying causes, recommending targeted interventions, "
-        "estimating their financial return, and predicting the next bottleneck "
-        "that emerges after an improvement is made."
+        "simulating capacity shifts, and estimating financial impact."
     )
 
     cols = st.columns(4, gap="medium")
@@ -286,8 +285,85 @@ def render_production_line_concept() -> None:
     )
 
 
-def render_data_section() -> None:
-    """Render the Phase 1 Data Explorer, template download, and CSV validation."""
+def render_dataset_controls() -> tuple[
+    pd.DataFrame | None,
+    float | None,
+    str,
+    str | None,
+    ValidationResult | None,
+]:
+    """Single shared dataset and demand selector so all tabs stay synchronized."""
+    with st.container(border=True):
+        col_src, col_pick, col_dem = st.columns([1.2, 2.0, 1.5], gap="medium")
+        with col_src:
+            source_mode = st.radio(
+                "Active Data Source",
+                options=["Preloaded Scenario", "Uploaded CSV"],
+                horizontal=True,
+                key="global_source_mode",
+            )
+
+        df_input: pd.DataFrame | None = None
+        demand_per_hr: float | None = None
+        scenario_key: str | None = None
+        validation_res: ValidationResult | None = None
+        dataset_id = "none"
+
+        if source_mode == "Preloaded Scenario":
+            with col_pick:
+                scenario_key = st.selectbox(
+                    "Scenario",
+                    options=list(SCENARIO_FILES.keys()),
+                    format_func=lambda k: SCENARIOS[k].title,
+                    key="global_scenario_select",
+                )
+            with col_dem:
+                demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
+                st.metric("Configured Demand", f"{demand_per_hr:.1f} units/hr")
+
+            csv_path = SCENARIO_FILES[scenario_key]
+            if csv_path.exists():
+                df_input = pd.read_csv(csv_path)
+                dataset_id = f"scenario_{scenario_key}"
+        else:
+            with col_pick:
+                uploaded_file = st.file_uploader(
+                    "Upload Production CSV",
+                    type=["csv"],
+                    key="global_csv_uploader",
+                    help="One row per production stage per shift. Download template in the Data tab.",
+                )
+            with col_dem:
+                provide_demand = st.checkbox(
+                    "Provide target demand (units/hr)",
+                    value=False,
+                    key="global_has_demand",
+                )
+                if provide_demand:
+                    demand_per_hr = st.number_input(
+                        "Target demand (units/hr)",
+                        min_value=1.0,
+                        value=80.0,
+                        step=5.0,
+                        key="global_demand_input",
+                    )
+            if uploaded_file is not None:
+                validation_res = load_csv(uploaded_file)
+                if validation_res.ok and validation_res.data is not None:
+                    df_input = validation_res.data
+                    dataset_id = f"upload_{uploaded_file.name}_{len(df_input)}"
+                else:
+                    dataset_id = f"invalid_{uploaded_file.name}"
+
+    return df_input, demand_per_hr, dataset_id, scenario_key, validation_res
+
+
+def render_data_section(
+    df_input: pd.DataFrame | None,
+    scenario_key: str | None,
+    validation_res: ValidationResult | None,
+) -> None:
+    """Render the Data Explorer, template download, and CSV validation status."""
     st.markdown(
         '<div class="section-heading">Production Data Explorer &amp; Validation</div>',
         unsafe_allow_html=True,
@@ -297,17 +373,10 @@ def render_data_section() -> None:
         "They are designed to simulate realistic manufacturing scenarios and are not actual factory production records."
     )
 
-    col_left, col_right = st.columns([2, 1], gap="medium")
-    with col_left:
-        scenario_key = st.selectbox(
-            "Select a preloaded scenario",
-            options=list(SCENARIO_FILES.keys()),
-            format_func=lambda k: SCENARIOS[k].title,
-        )
-    with col_right:
+    col_info, col_dl = st.columns([2.5, 1], gap="medium")
+    with col_dl:
         template_path = DATA_DIR / "template.csv"
         if template_path.exists():
-            st.write("")
             st.download_button(
                 label="Download CSV Template",
                 data=template_path.read_bytes(),
@@ -316,87 +385,38 @@ def render_data_section() -> None:
                 use_container_width=True,
             )
 
-    scenario = SCENARIOS[scenario_key]
-    st.info(f"**Scenario:** {scenario.description}")
-
-    csv_path = SCENARIO_FILES[scenario_key]
-    if csv_path.exists():
-        df_preview = pd.read_csv(csv_path)
-        st.write(f"Showing preview ({len(df_preview)} rows, {len(df_preview.columns)} columns):")
-        st.dataframe(df_preview.head(20), use_container_width=True, hide_index=True)
-
-    st.divider()
-    st.markdown(
-        '<div class="section-heading">Upload &amp; Validate Custom CSV</div>',
-        unsafe_allow_html=True,
-    )
-    uploaded_file = st.file_uploader(
-        "Upload a production CSV file matching the schema",
-        type=["csv"],
-        help="One row per production stage per shift. Download the template above for reference.",
-    )
-    if uploaded_file is not None:
-        result = load_csv(uploaded_file)
-        if result.ok:
-            st.success(f"Validation passed! Loaded {len(result.data)} valid rows.")
-            for warn in result.warnings:
-                st.warning(warn)
-            st.dataframe(result.data.head(20), use_container_width=True, hide_index=True)
+    with col_info:
+        if scenario_key is not None:
+            st.info(f"**Scenario:** {SCENARIOS[scenario_key].description}")
+        elif validation_res is not None:
+            if validation_res.ok:
+                st.success(f"Validation passed! Loaded {len(validation_res.data)} valid rows.")
+                for warn in validation_res.warnings:
+                    st.warning(warn)
+            else:
+                st.error("Validation failed. Please fix the following issues:")
+                for err in validation_res.errors:
+                    st.markdown(f"- {err}")
         else:
-            st.error("Validation failed. Please fix the following issues:")
-            for err in result.errors:
-                st.markdown(f"- {err}")
+            st.info("Upload a production CSV file in the data bar above, or switch to a preloaded scenario.")
+
+    if df_input is not None:
+        st.write(f"Showing preview ({len(df_input)} rows, {len(df_input.columns)} columns):")
+        st.dataframe(df_input.head(20), use_container_width=True, hide_index=True)
 
 
-def render_capacity_section() -> None:
+def render_capacity_section(cap_result: LineCapacityResult) -> None:
     """Render Phase 2 stage-level capacity metrics and loss breakdown."""
     st.markdown(
         '<div class="section-heading">Stage-Level Capacity &amp; Loss Analysis</div>',
         unsafe_allow_html=True,
     )
     st.caption(
-        "Computes theoretical capacity, Availability, Performance, Quality, "
-        "Effective Capacity, Actual Throughput, Utilization, and loss breakdown. "
+        "Computes rated capacity, Availability, Performance, Quality, "
+        "Effective Capacity, Gross & Good Throughput, Utilization, and loss breakdown. "
         "Starvation and blocking are reported separately as capacity-equivalent lost minutes."
     )
 
-    source_mode = st.radio(
-        "Data source",
-        options=["Preloaded Scenario", "Uploaded CSV"],
-        horizontal=True,
-        key="cap_source_mode",
-    )
-
-    df_input: pd.DataFrame | None = None
-    if source_mode == "Preloaded Scenario":
-        scenario_key = st.selectbox(
-            "Select a preloaded scenario",
-            options=list(SCENARIO_FILES.keys()),
-            format_func=lambda k: SCENARIOS[k].title,
-            key="cap_scenario_select",
-        )
-        csv_path = SCENARIO_FILES[scenario_key]
-        if csv_path.exists():
-            df_input = pd.read_csv(csv_path)
-    else:
-        uploaded = st.file_uploader(
-            "Upload a validated production CSV",
-            type=["csv"],
-            key="cap_uploader",
-        )
-        if uploaded is not None:
-            res = load_csv(uploaded)
-            if res.ok:
-                df_input = res.data
-            else:
-                st.error("Validation failed:")
-                for err in res.errors:
-                    st.markdown(f"- {err}")
-
-    if df_input is None:
-        return
-
-    cap_result = calculate_capacity(df_input)
     for warn in cap_result.warnings:
         st.warning(warn)
 
@@ -456,7 +476,7 @@ def render_capacity_section() -> None:
         st.plotly_chart(fig_loss, use_container_width=True)
 
 
-def render_detection_section() -> None:
+def render_detection_section(det_result: BottleneckResult) -> None:
     """Render Phase 3 bottleneck detection results and operational evidence."""
     st.markdown(
         '<div class="section-heading">Bottleneck Detection &amp; Operational Evidence</div>',
@@ -467,45 +487,6 @@ def render_detection_section() -> None:
         "(effective capacity, utilization, WIP queue trend, upstream blocking, and "
         "downstream starvation) rather than a trained ML model."
     )
-
-    source_mode = st.radio(
-        "Data source",
-        options=["Preloaded Scenario", "Uploaded CSV"],
-        horizontal=True,
-        key="det_source_mode",
-    )
-
-    df_input: pd.DataFrame | None = None
-    if source_mode == "Preloaded Scenario":
-        scenario_key = st.selectbox(
-            "Select a preloaded scenario",
-            options=list(SCENARIO_FILES.keys()),
-            format_func=lambda k: SCENARIOS[k].title,
-            key="det_scenario_select",
-        )
-        csv_path = SCENARIO_FILES[scenario_key]
-        if csv_path.exists():
-            df_input = pd.read_csv(csv_path)
-    else:
-        uploaded = st.file_uploader(
-            "Upload a validated production CSV",
-            type=["csv"],
-            key="det_uploader",
-        )
-        if uploaded is not None:
-            res = load_csv(uploaded)
-            if res.ok:
-                df_input = res.data
-            else:
-                st.error("Validation failed:")
-                for err in res.errors:
-                    st.markdown(f"- {err}")
-
-    if df_input is None:
-        return
-
-    cap_result = calculate_capacity(df_input)
-    det_result = detect_bottleneck(df_input, cap_result)
 
     for warn in det_result.warnings:
         st.warning(warn)
@@ -568,7 +549,7 @@ def render_detection_section() -> None:
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 
-def render_root_cause_section() -> None:
+def render_root_cause_section(rc_result: RootCauseResult) -> None:
     """Render Phase 4 root-cause diagnosis for the detected bottleneck."""
     st.markdown(
         '<div class="section-heading">Root Cause Analysis</div>',
@@ -578,61 +559,6 @@ def render_root_cause_section() -> None:
         "Investigates why the detected bottleneck is constrained using operational "
         "loss breakdowns, cycle-time and defect signals, and optional demand."
     )
-
-    source_mode = st.radio(
-        "Data source",
-        options=["Preloaded Scenario", "Uploaded CSV"],
-        horizontal=True,
-        key="rc_source_mode",
-    )
-
-    df_input: pd.DataFrame | None = None
-    demand_per_hr: float | None = None
-
-    if source_mode == "Preloaded Scenario":
-        scenario_key = st.selectbox(
-            "Select a preloaded scenario",
-            options=list(SCENARIO_FILES.keys()),
-            format_func=lambda k: SCENARIOS[k].title,
-            key="rc_scenario_select",
-        )
-        csv_path = SCENARIO_FILES[scenario_key]
-        if csv_path.exists():
-            df_input = pd.read_csv(csv_path)
-            demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
-    else:
-        col_u, col_d = st.columns([2, 1], gap="medium")
-        with col_u:
-            uploaded = st.file_uploader(
-                "Upload a validated production CSV",
-                type=["csv"],
-                key="rc_uploader",
-            )
-        with col_d:
-            provide_demand = st.checkbox("Provide demand (units/hr)", value=False, key="rc_has_demand")
-            if provide_demand:
-                demand_per_hr = st.number_input(
-                    "Target demand (units/hr)",
-                    min_value=1.0,
-                    value=80.0,
-                    step=5.0,
-                    key="rc_demand_input",
-                )
-        if uploaded is not None:
-            res = load_csv(uploaded)
-            if res.ok:
-                df_input = res.data
-            else:
-                st.error("Validation failed:")
-                for err in res.errors:
-                    st.markdown(f"- {err}")
-
-    if df_input is None:
-        return
-
-    cap_result = calculate_capacity(df_input)
-    det_result = detect_bottleneck(df_input, cap_result)
-    rc_result = analyze_root_cause(df_input, cap_result, det_result, demand_per_hr=demand_per_hr)
 
     for warn in rc_result.warnings:
         st.warning(warn)
@@ -704,11 +630,11 @@ def render_root_cause_section() -> None:
             st.plotly_chart(fig_dem, use_container_width=True)
         else:
             st.info(
-                "Supply production demand (units/hr) to compare stage capacity against demand."
+                "Supply production demand (units/hr) in the data bar above to compare stage capacity against demand."
             )
 
 
-def render_recommendations_section() -> None:
+def render_recommendations_section(fix_result: RecommendationResult) -> None:
     """Render Phase 5 context-aware solution recommendations."""
     st.markdown(
         '<div class="section-heading">Context-Aware Solution Recommendations</div>',
@@ -718,66 +644,6 @@ def render_recommendations_section() -> None:
         "Ranks practical manufacturing interventions based on the detected bottleneck, "
         "diagnosed root causes, and observed operational evidence."
     )
-
-    source_mode = st.radio(
-        "Data source",
-        options=["Preloaded Scenario", "Uploaded CSV"],
-        horizontal=True,
-        key="fix_source_mode",
-    )
-
-    df_input: pd.DataFrame | None = None
-    demand_per_hr: float | None = None
-
-    if source_mode == "Preloaded Scenario":
-        scenario_key = st.selectbox(
-            "Select a preloaded scenario",
-            options=list(SCENARIO_FILES.keys()),
-            format_func=lambda k: SCENARIOS[k].title,
-            key="fix_scenario_select",
-        )
-        csv_path = SCENARIO_FILES[scenario_key]
-        if csv_path.exists():
-            df_input = pd.read_csv(csv_path)
-            demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
-    else:
-        col_u, col_d = st.columns([2, 1], gap="medium")
-        with col_u:
-            uploaded = st.file_uploader(
-                "Upload a validated production CSV",
-                type=["csv"],
-                key="fix_uploader",
-            )
-        with col_d:
-            provide_demand = st.checkbox(
-                "Provide demand (units/hr)", value=False, key="fix_has_demand"
-            )
-            if provide_demand:
-                demand_per_hr = st.number_input(
-                    "Target demand (units/hr)",
-                    min_value=1.0,
-                    value=80.0,
-                    step=5.0,
-                    key="fix_demand_input",
-                )
-        if uploaded is not None:
-            res = load_csv(uploaded)
-            if res.ok:
-                df_input = res.data
-            else:
-                st.error("Validation failed:")
-                for err in res.errors:
-                    st.markdown(f"- {err}")
-
-    if df_input is None:
-        return
-
-    cap_result = calculate_capacity(df_input)
-    det_result = detect_bottleneck(df_input, cap_result)
-    rc_result = analyze_root_cause(
-        df_input, cap_result, det_result, demand_per_hr=demand_per_hr
-    )
-    fix_result = recommend_fixes(df_input, cap_result, det_result, rc_result)
 
     for warn in fix_result.warnings:
         st.warning(warn)
@@ -808,7 +674,14 @@ def render_recommendations_section() -> None:
             st.caption(f"Ranking rationale: {rec.ranking_reason}")
 
 
-def render_simulation_section() -> None:
+def render_simulation_section(
+    df_input: pd.DataFrame,
+    cap_result: LineCapacityResult,
+    det_result: BottleneckResult,
+    fix_result: RecommendationResult,
+    demand_per_hr: float | None,
+    dataset_id: str,
+) -> None:
     """Render Phase 6.1 & 6.2 what-if simulation and ROI estimation."""
     st.markdown(
         '<div class="section-heading">What-If Simulation &amp; Financial Impact</div>',
@@ -819,66 +692,6 @@ def render_simulation_section() -> None:
         "financial assumptions. Throughput estimates are capacity-based upper bounds, "
         "not guaranteed shop-floor output."
     )
-
-    source_mode = st.radio(
-        "Data source",
-        options=["Preloaded Scenario", "Uploaded CSV"],
-        horizontal=True,
-        key="sim_source_mode",
-    )
-
-    df_input: pd.DataFrame | None = None
-    demand_per_hr: float | None = None
-
-    if source_mode == "Preloaded Scenario":
-        scenario_key = st.selectbox(
-            "Select a preloaded scenario",
-            options=list(SCENARIO_FILES.keys()),
-            format_func=lambda k: SCENARIOS[k].title,
-            key="sim_scenario_select",
-        )
-        csv_path = SCENARIO_FILES[scenario_key]
-        if csv_path.exists():
-            df_input = pd.read_csv(csv_path)
-            demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
-    else:
-        col_u, col_d = st.columns([2, 1], gap="medium")
-        with col_u:
-            uploaded = st.file_uploader(
-                "Upload a validated production CSV",
-                type=["csv"],
-                key="sim_uploader",
-            )
-        with col_d:
-            provide_demand = st.checkbox(
-                "Provide demand (units/hr)", value=False, key="sim_has_demand"
-            )
-            if provide_demand:
-                demand_per_hr = st.number_input(
-                    "Target demand (units/hr)",
-                    min_value=1.0,
-                    value=80.0,
-                    step=5.0,
-                    key="sim_demand_input",
-                )
-        if uploaded is not None:
-            res = load_csv(uploaded)
-            if res.ok:
-                df_input = res.data
-            else:
-                st.error("Validation failed:")
-                for err in res.errors:
-                    st.markdown(f"- {err}")
-
-    if df_input is None:
-        return
-
-    cap_result = calculate_capacity(df_input)
-    det_result = detect_bottleneck(df_input, cap_result)
-    rc_result = analyze_root_cause(
-        df_input, cap_result, det_result, demand_per_hr=demand_per_hr
-    )
-    fix_result = recommend_fixes(df_input, cap_result, det_result, rc_result)
 
     if not fix_result.recommendations:
         st.info("No actionable recommendations are available to simulate for this dataset.")
@@ -892,7 +705,7 @@ def render_simulation_section() -> None:
             f"{fix_result.recommendations[i].title} "
             f"({fix_result.recommendations[i].target_stage})"
         ),
-        key="sim_rec_select",
+        key=f"sim_rec_select_{dataset_id}",
     )
     selected_rec = fix_result.recommendations[rec_idx]
     default_assump = get_default_assumption(selected_rec.fix_id)
@@ -908,7 +721,7 @@ def render_simulation_section() -> None:
                     max_value=10,
                     value=int(default_assump.value),
                     step=1,
-                    key=f"sim_val_{selected_rec.fix_id}",
+                    key=f"sim_val_{dataset_id}_{selected_rec.fix_id}",
                 )
             )
         elif default_assump.parameter_name in ("cycle_time_reduction_pct", "workload_relief_pct"):
@@ -918,7 +731,7 @@ def render_simulation_section() -> None:
                 max_value=95.0,
                 value=float(default_assump.value),
                 step=5.0,
-                key=f"sim_val_{selected_rec.fix_id}",
+                key=f"sim_val_{dataset_id}_{selected_rec.fix_id}",
             )
         else:
             assump_val = st.number_input(
@@ -927,7 +740,7 @@ def render_simulation_section() -> None:
                 max_value=100.0,
                 value=float(default_assump.value),
                 step=5.0,
-                key=f"sim_val_{selected_rec.fix_id}",
+                key=f"sim_val_{dataset_id}_{selected_rec.fix_id}",
             )
     with col_cur:
         currency = st.selectbox(
@@ -1086,6 +899,21 @@ def main() -> None:
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
+    df_input, demand_per_hr, dataset_id, scenario_key, validation_res = render_dataset_controls()
+
+    cap_result: LineCapacityResult | None = None
+    det_result: BottleneckResult | None = None
+    rc_result: RootCauseResult | None = None
+    fix_result: RecommendationResult | None = None
+
+    if df_input is not None:
+        cap_result = calculate_capacity(df_input)
+        det_result = detect_bottleneck(df_input, cap_result)
+        rc_result = analyze_root_cause(
+            df_input, cap_result, det_result, demand_per_hr=demand_per_hr
+        )
+        fix_result = recommend_fixes(df_input, cap_result, det_result, rc_result)
+
     (
         tab_overview,
         tab_data,
@@ -1112,27 +940,54 @@ def main() -> None:
         render_production_line_concept()
 
     with tab_data:
-        render_data_section()
+        render_data_section(df_input, scenario_key, validation_res)
 
     with tab_capacity:
-        render_capacity_section()
+        if cap_result is not None:
+            render_capacity_section(cap_result)
+        else:
+            st.info("Select a preloaded scenario or upload a valid CSV above to view capacity metrics.")
 
     with tab_detection:
-        render_detection_section()
+        if det_result is not None:
+            render_detection_section(det_result)
+        else:
+            st.info("Select a preloaded scenario or upload a valid CSV above to run bottleneck detection.")
 
     with tab_rc:
-        render_root_cause_section()
+        if rc_result is not None:
+            render_root_cause_section(rc_result)
+        else:
+            st.info("Select a preloaded scenario or upload a valid CSV above to run root-cause analysis.")
 
     with tab_fixes:
-        render_recommendations_section()
+        if fix_result is not None:
+            render_recommendations_section(fix_result)
+        else:
+            st.info("Select a preloaded scenario or upload a valid CSV above to view recommendations.")
 
     with tab_sim:
-        render_simulation_section()
+        if (
+            df_input is not None
+            and cap_result is not None
+            and det_result is not None
+            and fix_result is not None
+        ):
+            render_simulation_section(
+                df_input,
+                cap_result,
+                det_result,
+                fix_result,
+                demand_per_hr,
+                dataset_id,
+            )
+        else:
+            st.info("Select a preloaded scenario or upload a valid CSV above to run what-if simulation.")
 
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phases 0–6 Complete · Decision-support workspace for manufacturing bottleneck analysis."
+        "Bottleneck Doctor · Integrated Phases 0–6 · Decision-support workspace for manufacturing bottleneck analysis."
         "</p>",
         unsafe_allow_html=True,
     )

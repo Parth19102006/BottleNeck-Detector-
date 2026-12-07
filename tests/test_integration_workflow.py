@@ -1,0 +1,121 @@
+"""End-to-end workflow integration tests across Phases 1-6 (P6.3 verification)."""
+
+import io
+
+import pandas as pd
+import pytest
+
+from src.capacity import calculate_capacity
+from src.detection import detect_bottleneck
+from src.economics import FinancialInputs, estimate_financial_impact
+from src.fixes import recommend_fixes
+from src.generator import SCENARIOS, generate_scenario
+from src.rootcause import analyze_root_cause
+from src.schema import load_csv
+from src.simulator import simulate_fix
+
+
+@pytest.mark.parametrize("scenario_key", ["breakdown", "slow_tooling", "under_capacity"])
+def test_end_to_end_preloaded_scenarios_consistent(scenario_key):
+    df = generate_scenario(scenario_key, seed=42)
+    df_orig = df.copy(deep=True)
+    demand = SCENARIOS[scenario_key].demand_per_hr
+
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=demand)
+    fx = recommend_fixes(df, cap, det, rc)
+    sim = simulate_fix(df, cap, det, fx.recommendations[0], demand_per_hr=demand)
+    fin = estimate_financial_impact(
+        sim,
+        FinancialInputs(
+            contribution_margin_per_unit=25.0,
+            operating_hours_per_year=4000.0,
+            implementation_cost=40_000.0,
+            annual_operating_cost=2_000.0,
+            currency="INR",
+        ),
+    )
+
+    pd.testing.assert_frame_equal(df, df_orig)
+    assert fin.is_quantifiable is True
+    assert fin.currency == "INR"
+    assert fin.annual_net_benefit is not None and fin.annual_net_benefit > 0.0
+
+
+def test_valid_and_invalid_custom_csv_upload_workflow():
+    # Valid CSV upload via StringIO
+    csv_text = generate_scenario("breakdown", seed=42).to_csv(index=False)
+    valid_res = load_csv(io.StringIO(csv_text))
+    assert valid_res.ok is True and valid_res.data is not None
+
+    cap = calculate_capacity(valid_res.data)
+    det = detect_bottleneck(valid_res.data, cap)
+    # Missing demand
+    rc = analyze_root_cause(valid_res.data, cap, det, demand_per_hr=None)
+    assert rc.demand_available is False
+    fx = recommend_fixes(valid_res.data, cap, det, rc)
+    sim = simulate_fix(valid_res.data, cap, det, fx.recommendations[0], demand_per_hr=None)
+    fin = estimate_financial_impact(
+        sim,
+        FinancialInputs(25.0, 4000.0, implementation_cost=10_000.0, currency="USD"),
+    )
+    assert fin.is_quantifiable is False
+    assert fin.annual_net_benefit is None
+
+    # Invalid CSV upload
+    bad_res = load_csv(io.StringIO("shift_date,shift_id,stage\n2026-11-23,S1,Cutting\n"))
+    assert bad_res.ok is False
+    assert len(bad_res.errors) > 0
+
+
+def test_no_significant_losses_produces_empty_recommendations():
+    stages = [("Cutting", 1), ("Welding", 2), ("Painting", 3), ("Assembly", 4)]
+    rows = []
+    for s_idx in range(6):
+        day = 23 + (s_idx // 3)
+        shift_id = f"S{(s_idx % 3) + 1}"
+        for name, order in stages:
+            rows.append(
+                {
+                    "shift_date": f"2026-11-{day:02d}",
+                    "shift_id": shift_id,
+                    "stage": name,
+                    "stage_order": order,
+                    "machines": 1 if name == "Painting" else 2,
+                    "rated_rate": 50.0 if name == "Painting" else 60.0,
+                    "scheduled_min": 480.0,
+                    "downtime_min": 0.0,
+                    "starved_min": 0.0,
+                    "blocked_min": 0.0,
+                    "std_cycle_sec": 60.0,
+                    "actual_cycle_sec": 60.0,
+                    "units_processed": 300,
+                    "defects": 0,
+                    "queue_end": 10,
+                }
+            )
+    df = pd.DataFrame(rows)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=None)
+    fx = recommend_fixes(df, cap, det, rc)
+
+    assert rc.dominant_cause == "No Significant Loss"
+    assert fx.recommendations == []
+
+
+def test_constraint_shift_without_diagnosed_shift_in_under_capacity():
+    df = generate_scenario("under_capacity", seed=42)
+    cap = calculate_capacity(df)
+    det = detect_bottleneck(df, cap)
+    rc = analyze_root_cause(df, cap, det, demand_per_hr=80.0)
+    fx = recommend_fixes(df, cap, det, rc)
+    sim = simulate_fix(df, cap, det, fx.recommendations[0], demand_per_hr=80.0)
+
+    assert sim.original_capacity_constraint == "Painting"
+    assert sim.simulated_capacity_constraint == "Assembly"
+    assert sim.capacity_constraint_shifted is True
+    assert sim.original_diagnosed_bottleneck == "Painting"
+    assert sim.simulated_diagnosed_bottleneck == "Painting"
+    assert sim.diagnosed_bottleneck_shifted is False
