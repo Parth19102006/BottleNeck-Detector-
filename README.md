@@ -35,11 +35,16 @@ Bottleneck Doctor will provide an interactive, data-driven dashboard that:
 
 ## Current Development Status
 
-**Phase 7 — Real-World Readiness & Product Validation (Complete)**
+**Phase 8 — Industrial Validation & Pilot Readiness (Complete)**
 
-All core analytical modules (`schema`, `generator`, `importer`, `quality`, `capacity`, `detection`, `rootcause`, `fixes`, `simulator`, `economics`) are integrated into `app.py` with a single shared dataset and demand selector so all tabs remain synchronized.
+All core analytical modules (`schema`, `generator`, `importer`, `quality`, `capacity`, `detection`, `rootcause`, `fixes`, `simulator`, `economics`) are integrated into `app.py` with a single shared dataset and demand selector, plain-language operational guides, and comprehensive validation suites.
 
-> **Disclaimer:** All demonstration production datasets are synthetically generated. They are designed to simulate realistic manufacturing scenarios and are not actual factory production records. The application has not been validated on real industrial production data.
+- **Software tests passed:** Full automated `pytest` unit, integration, and end-to-end suite.
+- **Independent benchmark validation completed:** 10 controlled benchmarks and 3 synthetic scenarios verified against independent reference formulas (`docs/P8_BENCHMARK_VALIDATION.md`).
+- **Synthetic & advanced scenario validation completed:** 8 advanced scenarios (`docs/P8_ADVANCED_SCENARIOS.md`) and intervention/ROI validation (`docs/P8_INTERVENTION_VALIDATION.md`).
+- **Real factory validation NOT yet completed:** All demonstration datasets and tests are synthetic or controlled fixtures; the application has not been validated on live production data from a real manufacturing facility.
+
+See [Pilot User Guide](docs/P8_PILOT_USER_GUIDE.md) and [Release Readiness Report](docs/P8_RELEASE_READINESS.md) for pilot usage and limitations.
 
 ### Dashboard Workflow (`streamlit run app.py`)
 
