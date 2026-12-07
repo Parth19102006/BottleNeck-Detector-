@@ -31,65 +31,107 @@ def test_downtime_reduction_in_breakdown_scenario():
     df_copy = df.copy(deep=True)
     rec = fx.recommendations[0]  # dt_preventive_maint
 
-    sim = simulate_fix(df, cap, det, rec)
+    sim = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
 
     assert isinstance(sim, SimulationResult)
-    assert sim.original_bottleneck == "Painting"
+    assert sim.original_capacity_constraint == "Painting"
     assert sim.simulated_line_capacity > sim.original_line_capacity
-    assert sim.estimated_throughput_gain > 0.0
-    assert sim.estimated_pct_improvement > 0.0
+    assert sim.capacity_gain_units_hr > 0.0
+    assert sim.estimated_upper_bound_throughput is not None
+    assert sim.estimated_upper_bound_gain is not None
     pd.testing.assert_frame_equal(df, df_copy)
 
 
-def test_cycle_time_improvement_in_slow_tooling_scenario():
-    df, cap, det, _, fx = _run_pipeline("slow_tooling")
-    rec = fx.recommendations[0]  # sp_tooling_replace
-
-    sim = simulate_fix(df, cap, det, rec)
-
-    assert sim.original_bottleneck == "Welding"
-    assert sim.simulated_line_capacity > sim.original_line_capacity
-    assert sim.estimated_throughput_gain > 0.0
-    welding_sim = next(s for s in sim.stage_simulations if s.stage == "Welding")
-    assert welding_sim.simulated_effective_capacity > welding_sim.original_effective_capacity
-
-
-def test_slow_tooling_shifts_bottleneck_to_assembly():
+def test_slow_tooling_shifts_both_constraint_and_diagnosed_bottleneck():
     df, cap, det, _, fx = _run_pipeline("slow_tooling")
     rec = fx.recommendations[0]  # sp_tooling_replace on Welding
 
-    sim = simulate_fix(df, cap, det, rec)
+    sim = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
 
-    assert sim.original_bottleneck == "Welding"
-    assert sim.simulated_bottleneck == "Assembly"
-    assert sim.bottleneck_shifted is True
-    assert sim.simulated_line_capacity > sim.original_line_capacity
+    assert sim.original_capacity_constraint == "Welding"
+    assert sim.simulated_capacity_constraint == "Assembly"
+    assert sim.capacity_constraint_shifted is True
+    assert sim.original_diagnosed_bottleneck == "Welding"
+    assert sim.simulated_diagnosed_bottleneck == "Assembly"
+    assert sim.diagnosed_bottleneck_shifted is True
 
 
-def test_add_machine_in_under_capacity_relieves_painting():
+def test_under_capacity_add_machine_shifts_capacity_constraint_to_assembly():
     df, cap, det, _, fx = _run_pipeline("under_capacity")
     rec = fx.recommendations[0]  # uc_add_machine on Painting
 
-    sim = simulate_fix(df, cap, det, rec)
+    sim = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
 
-    assert sim.original_bottleneck == "Painting"
     painting = next(s for s in sim.stage_simulations if s.stage == "Painting")
     assembly = next(s for s in sim.stage_simulations if s.stage == "Assembly")
-    assert painting.simulated_effective_capacity > assembly.simulated_effective_capacity
+    assert painting.simulated_effective_capacity == pytest.approx(111.64, abs=0.2)
+    assert assembly.simulated_effective_capacity == pytest.approx(83.91, abs=0.2)
+
+    # Mathematical capacity constraint must shift to Assembly even if diagnosed bottleneck differs
+    assert sim.original_capacity_constraint == "Painting"
+    assert sim.simulated_capacity_constraint == "Assembly"
+    assert sim.capacity_constraint_shifted is True
     assert sim.simulated_line_capacity == pytest.approx(assembly.simulated_effective_capacity)
+
+
+def test_demand_limited_vs_capacity_limited_upper_bound():
+    df, cap, det, _, fx = _run_pipeline("under_capacity")
+    rec = fx.recommendations[0]  # uc_add_machine: line cap 55.82 -> 83.91 u/hr
+
+    sim_demand_capped = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
+    assert sim_demand_capped.simulated_line_capacity == pytest.approx(83.91, abs=0.2)
+    assert sim_demand_capped.estimated_upper_bound_throughput == pytest.approx(80.0)
+    assert sim_demand_capped.estimated_upper_bound_gain == pytest.approx(80.0 - 55.82, abs=0.2)
+    assert any("capped by demand" in w for w in sim_demand_capped.warnings)
+
+    sim_no_demand = simulate_fix(df, cap, det, rec, demand_per_hr=None)
+    assert sim_no_demand.estimated_upper_bound_throughput == pytest.approx(83.91, abs=0.2)
+    assert any("Demand was not supplied" in w for w in sim_no_demand.warnings)
+
+
+def test_historical_throughput_preserved_and_not_labeled_simulated():
+    df, cap, det, _, fx = _run_pipeline("breakdown")
+    rec = fx.recommendations[0]
+    sim = simulate_fix(df, cap, det, rec)
+
+    assert not hasattr(sim, "simulated_good_throughput")
+    for stage_sim in sim.stage_simulations:
+        assert not hasattr(stage_sim, "simulated_good_throughput")
+        orig = cap.get_stage(stage_sim.stage)
+        assert orig is not None
+        assert stage_sim.historical_good_throughput == pytest.approx(orig.good_throughput)
+
+
+def test_extra_shift_does_not_falsely_increase_hourly_capacity():
+    df, cap, det, _, fx = _run_pipeline("under_capacity")
+    extra_shift_rec = next(r for r in fx.recommendations if r.fix_id == "uc_extra_shift")
+
+    sim = simulate_fix(df, cap, det, extra_shift_rec)
+
+    assert sim.simulated_line_capacity == pytest.approx(sim.original_line_capacity)
+    assert sim.capacity_gain_units_hr == pytest.approx(0.0)
+    assert sim.estimated_upper_bound_throughput is None
+    assert sim.estimated_upper_bound_gain is None
+    assert sim.estimated_pct_improvement is None
+    assert any("hourly capacity rate" in w for w in sim.warnings)
+
+
+def test_outsourcing_does_not_speed_up_internal_machines():
+    df, cap, det, _, fx = _run_pipeline("under_capacity")
+    outsource_rec = next(r for r in fx.recommendations if r.fix_id == "uc_redistribute")
+
+    sim = simulate_fix(df, cap, det, outsource_rec)
+
+    assert sim.simulated_line_capacity == pytest.approx(sim.original_line_capacity)
+    assert sim.capacity_gain_units_hr == pytest.approx(0.0)
+    assert sim.estimated_upper_bound_throughput is None
+    assert any("not quantitatively modeled" in w for w in sim.warnings)
 
 
 def test_quality_improvement_and_pre_inspection_model():
     df, cap, det, _, fx = _run_pipeline("breakdown")
     pre_insp = next(r for r in fx.recommendations if r.fix_id == "ql_pre_inspection")
-    assumption = SimulationAssumption(
-        fix_id="ql_pre_inspection",
-        parameter_name="pre_inspection_defect_reduction_pct",
-        value=50.0,
-        unit="%",
-        description="50% defect reduction before Painting.",
-    )
-    sim = simulate_fix(df, cap, det, pre_insp, assumption=assumption)
+    sim = simulate_fix(df, cap, det, pre_insp)
 
     painting = next(s for s in sim.stage_simulations if s.stage == "Painting")
     assert painting.simulated_effective_capacity > painting.original_effective_capacity
@@ -97,8 +139,7 @@ def test_quality_improvement_and_pre_inspection_model():
 
 
 def test_starvation_and_blocking_reductions_do_not_alter_availability():
-    df, cap, det, _, fx = _run_pipeline("breakdown")
-    # Build a synthetic recommendation targeting starvation/blocking on Painting
+    df, cap, det, _, _ = _run_pipeline("breakdown")
     st_rec = Recommendation(
         rank=1,
         fix_id="st_upstream_avail",
@@ -117,12 +158,12 @@ def test_starvation_and_blocking_reductions_do_not_alter_availability():
     )
     sim = simulate_fix(df, cap, det, st_rec)
 
-    assert sim.estimated_throughput_gain == pytest.approx(0.0)
+    assert sim.capacity_gain_units_hr == pytest.approx(0.0)
     assert sim.simulated_line_capacity == pytest.approx(sim.original_line_capacity)
     assert any("does not alter machine availability" in w for w in sim.warnings)
 
 
-def test_noop_intervention_produces_zero_gain():
+def test_noop_and_non_bottleneck_produce_zero_line_gain():
     df, cap, det, _, fx = _run_pipeline("breakdown")
     rec = fx.recommendations[0]
     noop = SimulationAssumption(
@@ -132,17 +173,10 @@ def test_noop_intervention_produces_zero_gain():
         unit="%",
         description="Zero change.",
     )
-    sim = simulate_fix(df, cap, det, rec, assumption=noop)
+    sim_noop = simulate_fix(df, cap, det, rec, assumption=noop)
+    assert sim_noop.capacity_gain_units_hr == pytest.approx(0.0)
+    assert sim_noop.capacity_constraint_shifted is False
 
-    assert sim.estimated_throughput_gain == pytest.approx(0.0)
-    assert sim.estimated_pct_improvement == pytest.approx(0.0)
-    assert sim.bottleneck_shifted is False
-    assert sim.simulated_bottleneck == sim.original_bottleneck
-
-
-def test_improving_non_bottleneck_stage_produces_no_artificial_gain():
-    df, cap, det, _, fx = _run_pipeline("under_capacity")
-    # Target Cutting (already >100 u/hr, not the bottleneck)
     non_bn_rec = Recommendation(
         rank=1,
         fix_id="uc_add_machine",
@@ -159,13 +193,35 @@ def test_improving_non_bottleneck_stage_produces_no_artificial_gain():
         evidence_strength="High",
         is_tentative=False,
     )
-    sim = simulate_fix(df, cap, det, non_bn_rec)
-
-    cutting = next(s for s in sim.stage_simulations if s.stage == "Cutting")
+    sim_non_bn = simulate_fix(df, cap, det, non_bn_rec)
+    cutting = next(s for s in sim_non_bn.stage_simulations if s.stage == "Cutting")
     assert cutting.simulated_effective_capacity > cutting.original_effective_capacity
-    assert sim.estimated_throughput_gain == pytest.approx(0.0)
-    assert sim.simulated_line_capacity == pytest.approx(sim.original_line_capacity)
-    assert sim.bottleneck_shifted is False
+    assert sim_non_bn.capacity_gain_units_hr == pytest.approx(0.0)
+
+
+def test_mismatched_and_incompatible_assumptions_rejected():
+    df, cap, det, _, fx = _run_pipeline("breakdown")
+    rec = fx.recommendations[0]  # dt_preventive_maint
+
+    mismatched_id = SimulationAssumption(
+        fix_id="sp_tooling_replace",
+        parameter_name="downtime_reduction_pct",
+        value=20.0,
+        unit="%",
+        description="wrong id",
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        simulate_fix(df, cap, det, rec, assumption=mismatched_id)
+
+    incompatible_param = SimulationAssumption(
+        fix_id=rec.fix_id,
+        parameter_name="cycle_time_reduction_pct",
+        value=20.0,
+        unit="%",
+        description="wrong param",
+    )
+    with pytest.raises(ValueError, match="incompatible"):
+        simulate_fix(df, cap, det, rec, assumption=incompatible_param)
 
 
 @pytest.mark.parametrize(
@@ -173,14 +229,11 @@ def test_improving_non_bottleneck_stage_produces_no_artificial_gain():
     [
         ("downtime_reduction_pct", -5.0),
         ("downtime_reduction_pct", 110.0),
-        ("cycle_time_reduction_pct", 100.0),
-        ("additional_machines", 1.5),
-        ("additional_machines", -1.0),
         ("downtime_reduction_pct", float("nan")),
         ("downtime_reduction_pct", float("inf")),
     ],
 )
-def test_invalid_assumptions_raise_value_error(param, bad_val):
+def test_out_of_bounds_assumption_values_rejected(param, bad_val):
     df, cap, det, _, fx = _run_pipeline("breakdown")
     rec = fx.recommendations[0]
     bad = SimulationAssumption(
@@ -198,11 +251,11 @@ def test_simulation_is_deterministic_and_validates_inputs():
     df, cap, det, _, fx = _run_pipeline("slow_tooling")
     rec = fx.recommendations[0]
 
-    sim1 = simulate_fix(df, cap, det, rec)
-    sim2 = simulate_fix(df, cap, det, rec)
+    sim1 = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
+    sim2 = simulate_fix(df, cap, det, rec, demand_per_hr=80.0)
     assert sim1.simulated_line_capacity == pytest.approx(sim2.simulated_line_capacity)
-    assert sim1.estimated_throughput_gain == pytest.approx(sim2.estimated_throughput_gain)
-    assert sim1.simulated_bottleneck == sim2.simulated_bottleneck
+    assert sim1.estimated_upper_bound_gain == pytest.approx(sim2.estimated_upper_bound_gain)
+    assert sim1.simulated_capacity_constraint == sim2.simulated_capacity_constraint
 
     assert get_default_assumption("dt_preventive_maint").value == 40.0
     with pytest.raises(DataValidationError):

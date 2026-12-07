@@ -1,16 +1,17 @@
 """What-if simulation engine for Bottleneck Doctor (Phase 6.1).
 
-Allows users to apply an explicit, configurable intervention assumption to a
-recommended fix, recalculate stage-level and line-wide capacities using
-``src/capacity.py``, re-run bottleneck detection using ``src/detection.py``,
-and determine whether the bottleneck remains or shifts to another stage.
+Applies an explicit, configurable intervention assumption to a recommended fix,
+recalculates stage-level and line-wide capacities using ``src/capacity.py``,
+re-runs bottleneck detection using ``src/detection.py``, and distinguishes
+the mathematical capacity constraint from the diagnosed bottleneck.
 
 Important notes:
 - Strictly simulation logic: NO ROI, revenue, cost, or payback calculations.
 - Does NOT modify the input DataFrame.
-- Uses explicit, configurable ``SimulationAssumption`` values—never claims that
-  a simulated capacity change automatically translates into an identical
-  real-world throughput gain.
+- Preserves historical observed throughput separately from simulated effective
+  capacity and capacity-based upper-bound throughput estimates.
+- Does NOT claim that a capacity gain automatically translates into an
+  identical real-world production gain.
 - Starvation and blocking reductions modify ``starved_min`` / ``blocked_min``
   only and are NEVER treated as availability or downtime improvements.
 """
@@ -26,7 +27,7 @@ import pandas as pd
 from src.capacity import LineCapacityResult, calculate_capacity
 from src.detection import BottleneckResult, detect_bottleneck
 from src.fixes import Recommendation
-from src.schema import MAX_SCHEDULED_MIN, validate
+from src.schema import validate
 
 
 @dataclass(frozen=True)
@@ -42,17 +43,15 @@ class SimulationAssumption:
 
 @dataclass(frozen=True)
 class StageSimulation:
-    """Before-and-after capacity and throughput metrics for one stage."""
+    """Before-and-after capacity and historical throughput context for one stage."""
 
     stage: str
     stage_order: int
     original_effective_capacity: float
     simulated_effective_capacity: float
     capacity_change: float
-    original_good_throughput: float
-    simulated_good_throughput: float
+    historical_good_throughput: float
     original_utilization: float
-    simulated_utilization: float
 
     def to_dict(self) -> dict[str, object]:
         """Return stage simulation metrics as a plain dictionary."""
@@ -69,13 +68,18 @@ class SimulationResult:
     assumption: SimulationAssumption
     original_line_capacity: float
     simulated_line_capacity: float
-    original_good_throughput: float
-    simulated_good_throughput: float
-    estimated_throughput_gain: float
-    estimated_pct_improvement: float
-    original_bottleneck: str
-    simulated_bottleneck: str
-    bottleneck_shifted: bool
+    capacity_gain_units_hr: float
+    historical_line_good_throughput: float
+    demand_per_hr: float | None
+    estimated_upper_bound_throughput: float | None
+    estimated_upper_bound_gain: float | None
+    estimated_pct_improvement: float | None
+    original_capacity_constraint: str
+    simulated_capacity_constraint: str
+    capacity_constraint_shifted: bool
+    original_diagnosed_bottleneck: str
+    simulated_diagnosed_bottleneck: str
+    diagnosed_bottleneck_shifted: bool
     secondary_constraints_after: list[str]
     stage_simulations: list[StageSimulation]
     warnings: list[str] = field(default_factory=list)
@@ -172,14 +176,14 @@ DEFAULT_ASSUMPTIONS: dict[str, SimulationAssumption] = {
         parameter_name="extra_scheduled_min_pct",
         value=25.0,
         unit="%",
-        description="Assumed 25% increase in scheduled production minutes at the target stage.",
+        description="Assumed 25% increase in scheduled operating hours (increases available time, not hourly rate).",
     ),
     "uc_redistribute": SimulationAssumption(
         fix_id="uc_redistribute",
         parameter_name="workload_relief_pct",
         value=20.0,
         unit="%",
-        description="Assumed 20% workload relief via outsourcing or redistribution.",
+        description="Assumed 20% external workload offloading (not quantitatively modeled as faster internal machines).",
     ),
     # Starvation & Blocking
     "st_upstream_avail": SimulationAssumption(
@@ -234,8 +238,24 @@ def get_default_assumption(fix_id: str) -> SimulationAssumption:
     return DEFAULT_ASSUMPTIONS[fix_id]
 
 
-def _validate_assumption(assumption: SimulationAssumption) -> None:
-    """Validate that an assumption value is finite and physically possible."""
+def _validate_assumption(
+    recommendation: Recommendation,
+    assumption: SimulationAssumption,
+) -> None:
+    """Validate compatibility with the recommendation and physical bounds."""
+    if assumption.fix_id != recommendation.fix_id:
+        raise ValueError(
+            f"Assumption fix_id '{assumption.fix_id}' does not match "
+            f"recommendation fix_id '{recommendation.fix_id}'."
+        )
+
+    expected = DEFAULT_ASSUMPTIONS.get(recommendation.fix_id)
+    if expected is not None and assumption.parameter_name != expected.parameter_name:
+        raise ValueError(
+            f"Assumption parameter '{assumption.parameter_name}' is incompatible with "
+            f"'{recommendation.fix_id}' (expected '{expected.parameter_name}')."
+        )
+
     val = assumption.value
     if not math.isfinite(val):
         raise ValueError("Simulation assumption value must be finite.")
@@ -269,8 +289,8 @@ def _apply_intervention(
     bottleneck_stage: str,
     assumption: SimulationAssumption,
     warnings: list[str],
-) -> pd.DataFrame:
-    """Apply the configured assumption to a copy of the production DataFrame."""
+) -> bool:
+    """Apply the assumption to ``sim_df``; return True if upper-bound hourly output is supported."""
     param = assumption.parameter_name
     val = assumption.value
 
@@ -282,7 +302,23 @@ def _apply_intervention(
             f"Reducing {col} on '{bottleneck_stage}' adjusts flow idle signals only; "
             "it does not alter machine availability or physical effective capacity."
         )
-        return sim_df
+        return True
+
+    if param == "extra_scheduled_min_pct":
+        warnings.append(
+            "Adding operating hours increases total available production time rather than "
+            "the hourly capacity rate (units/hr). Extending one stage's schedule alone does "
+            "not establish line-wide total output gains; upper-bound throughput estimate is unavailable."
+        )
+        return False
+
+    if param == "workload_relief_pct":
+        warnings.append(
+            "Outsourcing or workload redistribution transfers volume outside the internal stage "
+            "rather than increasing internal machine speed. It is not quantitatively modeled "
+            "in the current internal-stage schema; upper-bound throughput estimate is unavailable."
+        )
+        return False
 
     mask = sim_df["stage"] == stage_name
     if not mask.any():
@@ -312,19 +348,7 @@ def _apply_intervention(
     elif param == "additional_machines":
         sim_df.loc[mask, "machines"] = sim_df.loc[mask, "machines"].astype(int) + int(val)
 
-    elif param == "extra_scheduled_min_pct":
-        raw_sched = sim_df.loc[mask, "scheduled_min"] * (1.0 + val / 100.0)
-        if (raw_sched > MAX_SCHEDULED_MIN).any():
-            warnings.append(
-                f"Scheduled minutes for '{stage_name}' were capped at {MAX_SCHEDULED_MIN} min/shift."
-            )
-        sim_df.loc[mask, "scheduled_min"] = raw_sched.clip(upper=float(MAX_SCHEDULED_MIN))
-
-    elif param == "workload_relief_pct":
-        factor = 1.0 + (val / 100.0)
-        sim_df.loc[mask, "rated_rate"] = sim_df.loc[mask, "rated_rate"] * factor
-
-    return sim_df
+    return True
 
 
 def simulate_fix(
@@ -333,6 +357,7 @@ def simulate_fix(
     detection_result: BottleneckResult,
     recommendation: Recommendation,
     assumption: SimulationAssumption | None = None,
+    demand_per_hr: float | None = None,
 ) -> SimulationResult:
     """Simulate applying a Phase 5 recommendation and recalculate line capacity.
 
@@ -349,25 +374,31 @@ def simulate_fix(
     assumption:
         Optional custom ``SimulationAssumption``; defaults to
         ``DEFAULT_ASSUMPTIONS[recommendation.fix_id]``.
+    demand_per_hr:
+        Optional production demand (units/hr) used to cap capacity-based
+        upper-bound throughput estimates.
     """
     clean_df = validate(df).raise_if_invalid()
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
     if detection_result is None or not detection_result.primary_bottleneck:
         raise ValueError("detection_result must specify a primary_bottleneck.")
+    if demand_per_hr is not None and (
+        not math.isfinite(demand_per_hr) or demand_per_hr <= 0.0
+    ):
+        raise ValueError("demand_per_hr must be a finite positive number when provided.")
 
     chosen_assumption = assumption or get_default_assumption(recommendation.fix_id)
-    _validate_assumption(chosen_assumption)
+    _validate_assumption(recommendation, chosen_assumption)
 
     sim_df = clean_df.copy(deep=True)
     warnings: list[str] = []
 
     target_for_edit = recommendation.target_stage
     if target_for_edit not in set(clean_df["stage"].astype(str)):
-        # Buffer targets (e.g. 'Welding -> Painting Buffer') map flow effects to bottleneck
         target_for_edit = detection_result.primary_bottleneck
 
-    _apply_intervention(
+    hourly_estimate_supported = _apply_intervention(
         sim_df,
         stage_name=target_for_edit,
         bottleneck_stage=detection_result.primary_bottleneck,
@@ -381,30 +412,53 @@ def simulate_fix(
     orig_stages = sorted(capacity_result.stages, key=lambda s: s.stage_order)
     sim_stages = sorted(sim_cap.stages, key=lambda s: s.stage_order)
 
-    orig_line_cap = min(s.effective_capacity for s in orig_stages)
-    sim_line_cap = min(s.effective_capacity for s in sim_stages)
+    orig_constraint_stage = min(orig_stages, key=lambda s: s.effective_capacity)
+    sim_constraint_stage = min(sim_stages, key=lambda s: s.effective_capacity)
 
-    # Observed good throughput of the serial line (final stage output)
-    orig_good_tp = orig_stages[-1].good_throughput
-    estimated_gain = sim_line_cap - orig_line_cap
-    sim_good_tp = max(0.0, orig_good_tp + estimated_gain)
-    pct_improvement = (
-        (estimated_gain / orig_good_tp) * 100.0 if orig_good_tp > 0.0 else 0.0
-    )
+    orig_line_cap = orig_constraint_stage.effective_capacity
+    sim_line_cap = sim_constraint_stage.effective_capacity
+    capacity_gain = sim_line_cap - orig_line_cap
 
-    if estimated_gain == 0.0 and not any("flow idle signals" in w for w in warnings):
-        warnings.append(
-            "Estimated line capacity did not increase (improving a non-bottleneck stage "
-            "or a zero-impact assumption does not raise serial line capacity)."
-        )
-    elif estimated_gain < 0.0:
-        warnings.append(
-            f"Simulated line capacity decreased by {abs(estimated_gain):.2f} u/hr."
-        )
+    historical_good_tp = orig_stages[-1].good_throughput
 
-    orig_bn = detection_result.primary_bottleneck
-    sim_bn = sim_det.primary_bottleneck or orig_bn
-    bottleneck_shifted = sim_bn != orig_bn
+    est_ub_tp: float | None = None
+    est_ub_gain: float | None = None
+    est_pct_imp: float | None = None
+
+    if hourly_estimate_supported:
+        if demand_per_hr is not None:
+            orig_achievable = min(orig_line_cap, demand_per_hr)
+            est_ub_tp = min(sim_line_cap, demand_per_hr)
+            est_ub_gain = est_ub_tp - orig_achievable
+            est_pct_imp = (
+                (est_ub_gain / orig_achievable) * 100.0 if orig_achievable > 0.0 else 0.0
+            )
+            if sim_line_cap > demand_per_hr:
+                warnings.append(
+                    f"Simulated line capacity ({sim_line_cap:.2f} u/hr) exceeds demand "
+                    f"({demand_per_hr:.2f} u/hr); upper-bound throughput estimate is capped by demand."
+                )
+        else:
+            est_ub_tp = sim_line_cap
+            est_ub_gain = capacity_gain
+            est_pct_imp = (capacity_gain / orig_line_cap) * 100.0 if orig_line_cap > 0.0 else 0.0
+            warnings.append(
+                "Demand was not supplied; upper-bound throughput reflects capacity alone "
+                "and does not guarantee market demand or downstream consumption."
+            )
+
+        if capacity_gain == 0.0 and not any("flow idle signals" in w for w in warnings):
+            warnings.append(
+                "Line capacity did not increase (improving a non-bottleneck stage or a "
+                "zero-impact assumption does not raise serial line capacity)."
+            )
+        elif capacity_gain < 0.0:
+            warnings.append(
+                f"Simulated line capacity decreased by {abs(capacity_gain):.2f} u/hr."
+            )
+
+    orig_diag_bn = detection_result.primary_bottleneck
+    sim_diag_bn = sim_det.primary_bottleneck or orig_diag_bn
 
     stage_simulations = [
         StageSimulation(
@@ -413,10 +467,8 @@ def simulate_fix(
             original_effective_capacity=o.effective_capacity,
             simulated_effective_capacity=s.effective_capacity,
             capacity_change=s.effective_capacity - o.effective_capacity,
-            original_good_throughput=o.good_throughput,
-            simulated_good_throughput=s.good_throughput,
+            historical_good_throughput=o.good_throughput,
             original_utilization=o.utilization,
-            simulated_utilization=s.utilization,
         )
         for o, s in zip(orig_stages, sim_stages)
     ]
@@ -430,13 +482,18 @@ def simulate_fix(
         assumption=chosen_assumption,
         original_line_capacity=orig_line_cap,
         simulated_line_capacity=sim_line_cap,
-        original_good_throughput=orig_good_tp,
-        simulated_good_throughput=sim_good_tp,
-        estimated_throughput_gain=estimated_gain,
-        estimated_pct_improvement=pct_improvement,
-        original_bottleneck=orig_bn,
-        simulated_bottleneck=sim_bn,
-        bottleneck_shifted=bottleneck_shifted,
+        capacity_gain_units_hr=capacity_gain,
+        historical_line_good_throughput=historical_good_tp,
+        demand_per_hr=demand_per_hr,
+        estimated_upper_bound_throughput=est_ub_tp,
+        estimated_upper_bound_gain=est_ub_gain,
+        estimated_pct_improvement=est_pct_imp,
+        original_capacity_constraint=orig_constraint_stage.stage,
+        simulated_capacity_constraint=sim_constraint_stage.stage,
+        capacity_constraint_shifted=sim_constraint_stage.stage != orig_constraint_stage.stage,
+        original_diagnosed_bottleneck=orig_diag_bn,
+        simulated_diagnosed_bottleneck=sim_diag_bn,
+        diagnosed_bottleneck_shifted=sim_diag_bn != orig_diag_bn,
         secondary_constraints_after=sec_after,
         stage_simulations=stage_simulations,
         warnings=warnings,

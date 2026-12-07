@@ -52,14 +52,17 @@ Phase 6.1 adds `src/simulator.py` and unit/integration tests (`tests/test_simula
 - **Downtime (`downtime_reduction_pct`):** Reduces `downtime_min` at the target stage by an assumed percentage.
 - **Slow Processing (`cycle_time_reduction_pct`):** Reduces `actual_cycle_sec` at the target stage (strictly `< 100%`).
 - **Quality (`defect_reduction_pct` / `pre_inspection_defect_reduction_pct`):** Reduces `defects` without artificially inflating physical machine processing rate.
-- **Structural Under-Capacity (`additional_machines`, `extra_scheduled_min_pct`, `workload_relief_pct`):** Increases machine count, scheduled minutes (capped at 1440 min/shift), or workload-relieved rated rate.
+- **Structural Under-Capacity:**
+  - `uc_add_machine` (`additional_machines`): Increases parallel machine count at the target stage.
+  - `uc_extra_shift` (`extra_scheduled_min_pct`): Increases total available operating hours, not hourly capacity rate (`units/hr`); hourly line-wide output estimates are marked unavailable.
+  - `uc_redistribute` (`workload_relief_pct`): Offloads volume externally rather than speeding up internal machines; marked as not quantitatively supported in the current internal-stage schema.
 - **Starvation & Blocking (`starvation_reduction_pct`, `blocking_reduction_pct`):** Reduces `starved_min` or `blocked_min` only; never treated as availability or downtime improvements.
 
-### Capacity, Throughput & Bottleneck-Shift Methodology
+### Capacity, Throughput, Demand & Bottleneck-Shift Methodology
 
-- Serial line capacity is bounded by the lowest stage `effective_capacity` before and after simulation.
-- `estimated_throughput_gain = simulated_line_capacity - original_line_capacity`, ensuring zero artificial gain when improving a non-bottleneck stage.
-- Bottleneck detection (`detect_bottleneck`) is re-run on the full simulated line to determine whether the original bottleneck remains or shifts to another stage.
+- **Capacity vs. Throughput:** `historical_line_good_throughput` preserves historical observed output. `simulated_line_capacity` is the minimum simulated `effective_capacity` across stages.
+- **Upper-Bound Throughput Estimate:** `estimated_upper_bound_throughput` represents a capacity-based upper bound (not guaranteed actual production). When `demand_per_hr` is provided, it is capped by `demand_per_hr`; when omitted, no market demand limit is assumed.
+- **Capacity Constraint vs. Diagnosed Bottleneck:** `simulated_capacity_constraint` always identifies the stage with the lowest simulated `effective_capacity`, whereas `simulated_diagnosed_bottleneck` reports `detect_bottleneck()` on the simulated table (which also weighs historical queue/flow signals).
 
 ### Limitations of Synthetic Assumptions
 
