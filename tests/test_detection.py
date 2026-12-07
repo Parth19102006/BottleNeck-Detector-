@@ -279,3 +279,84 @@ def test_invalid_inputs_raise_errors():
     empty_cap = LineCapacityResult(stages=[], shift_count=0, total_scheduled_hours=0.0)
     with pytest.raises(ValueError):
         detect_bottleneck(df, empty_cap)
+
+
+def test_natural_shift_ordering_for_queue_trend():
+    """Shift 1, Shift 2, ..., Shift 10 on the same date must sort naturally."""
+    stages = [("Cutting", 1), ("Welding", 2), ("Painting", 3), ("Assembly", 4)]
+    rows = []
+    # Provide in reverse/shuffled order so lexicographical sorting would misorder Shift 10 before Shift 2
+    for shift_num in [10, 2, 1, 9, 3, 8, 4, 7, 5, 6]:
+        shift_id = f"Shift {shift_num}"
+        for name, order in stages:
+            q = 10 + shift_num * 10 if name == "Painting" else 10
+            units = 440 if name == "Painting" else 600
+            machines = 1 if name == "Painting" else 2
+            rows.append(
+                _make_row(
+                    "2026-11-23",
+                    shift_id,
+                    name,
+                    order,
+                    machines=machines,
+                    units_processed=units,
+                    queue_end=q,
+                )
+            )
+    df = pd.DataFrame(rows)
+    cap = calculate_capacity(df)
+    res = detect_bottleneck(df, cap)
+
+    painting = res.get_stage("Painting")
+    assert painting is not None
+    assert painting.queue_trend_direction == "increasing"
+    assert painting.queue_trend_slope == pytest.approx(10.0)
+
+
+def test_secondary_constraints_never_include_lower_capacity_or_negative_pct():
+    """After a victim downgrade, secondary constraints must have >= primary capacity and pct >= 0."""
+    def stage_fn(s_idx, name):
+        if name == "Cutting":
+            # Lowest capacity, victim stage (high starvation, low util)
+            return {
+                "machines": 1,
+                "rated_rate": 40.0,
+                "downtime_min": 120.0,
+                "starved_min": 120.0,
+                "units_processed": 150,
+                "defects": 5,
+                "queue_end": 5,
+            }
+        if name == "Welding":
+            # Non-victim with lower capacity than Painting, but moderate util (score 10)
+            return {
+                "machines": 1,
+                "rated_rate": 55.0,
+                "downtime_min": 24.0,
+                "units_processed": 360,
+                "defects": 5,
+                "queue_end": 10,
+            }
+        if name == "Painting":
+            # Slightly higher capacity than Welding, but strongest constraint evidence (score 50)
+            return {
+                "machines": 1,
+                "rated_rate": 60.0,
+                "downtime_min": 24.0,
+                "units_processed": 440,
+                "defects": 5,
+                "queue_end": 20 + s_idx * 15,
+            }
+        return {"machines": 1, "rated_rate": 62.0, "units_processed": 400, "queue_end": 5}
+
+    df = _build_line_df(6, stage_fn)
+    cap = calculate_capacity(df)
+    res = detect_bottleneck(df, cap)
+
+    assert res.primary_bottleneck == "Painting"
+    for sc in res.secondary_constraints:
+        assert sc.effective_capacity >= res.effective_capacity
+        assert sc.pct_above_primary >= 0.0
+    assert all(sc.stage != "Welding" for sc in res.secondary_constraints)
+    assert any(sc.stage == "Assembly" for sc in res.secondary_constraints)
+

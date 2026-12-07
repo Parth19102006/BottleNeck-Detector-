@@ -52,7 +52,7 @@ Phase 3 adds `src/detection.py`, unit tests (`tests/test_detection.py`), and a *
 1. **Initial Candidate:** Uses the stage with the lowest `effective_capacity` as the starting candidate.
 2. **Operational Evidence:** Evaluates four corroborating signals per stage:
    - **Utilization:** `>= 90%` (strong), `80–90%` (moderate), `< 80%` (weak).
-   - **Queue Trend:** Chronological linear regression on `queue_end` (WIP waiting *before* the stage at shift end). Trends are classified as `increasing`, `decreasing`, or `stable` only when slope (`|slope| >= 0.5` units/shift), total change (`>= 5` units), and Pearson correlation (`|r| >= 0.30`) exceed noise thresholds.
+   - **Queue Trend:** Chronological linear regression on `queue_end` (WIP waiting *before* the stage at shift end), ordered by `shift_date` and natural `shift_id` ordering (supporting `S1/S2/S3`, `Shift 1/Shift 2/Shift 10`, etc.). Trends are classified as `increasing`, `decreasing`, or `stable` only when slope (`|slope| >= 0.5` units/shift), total change (`>= 5` units), and Pearson correlation (`|r| >= 0.30`) exceed noise thresholds.
    - **Upstream Blocking:** Immediately preceding stage exhibits `>= 5%` of scheduled time in blocking-equivalent minutes.
    - **Downstream Starvation:** Immediately following stage exhibits `>= 5%` of scheduled time in starvation-equivalent minutes.
 3. **Victim-Stage Handling:** If the lowest-capacity stage has high own starvation (`>= 10%` of scheduled time), weak utilization (`< 80%`), and no growing upstream queue, it is flagged as a *possible victim stage* (constrained by upstream supply rather than internal capacity) and downgraded in favor of a strongly constrained non-victim stage if one exists.

@@ -15,6 +15,7 @@ Important notes:
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
@@ -118,6 +119,24 @@ class BottleneckResult:
         return None
 
 
+def _natural_shift_key(shift_id: object) -> tuple[tuple[int, int | str], ...]:
+    """Build a natural sort key so 'Shift 2' precedes 'Shift 10' and 'S1' < 'S2' < 'S3'."""
+    tokens = re.split(r"(\d+)", str(shift_id).strip())
+    return tuple(
+        (0, int(tok)) if tok.isdigit() else (1, tok.lower())
+        for tok in tokens
+        if tok
+    )
+
+
+def _sort_stage_chronologically(stage_rows: pd.DataFrame) -> pd.DataFrame:
+    """Sort a single stage's rows chronologically by shift_date and natural shift_id."""
+    ordered = stage_rows.copy()
+    ordered["_shift_sort_key"] = ordered["shift_id"].map(_natural_shift_key)
+    ordered = ordered.sort_values(["shift_date", "_shift_sort_key"], kind="mergesort")
+    return ordered.drop(columns=["_shift_sort_key"])
+
+
 def _analyze_queue_trend(queue_values: np.ndarray) -> QueueTrend:
     """Compute chronological linear trend of ``queue_end`` before a stage."""
     n = len(queue_values)
@@ -214,9 +233,7 @@ def detect_bottleneck(
     warnings: list[str] = list(capacity_result.warnings)
 
     for idx, cap in enumerate(stages_sorted):
-        stage_rows = clean_df[clean_df["stage"] == cap.stage].sort_values(
-            ["shift_date", "shift_id"], kind="mergesort"
-        )
+        stage_rows = _sort_stage_chronologically(clean_df[clean_df["stage"] == cap.stage])
         trend = _analyze_queue_trend(stage_rows["queue_end"].to_numpy(dtype=float))
         util_level = _utilization_evidence_level(cap.utilization)
 
@@ -391,7 +408,10 @@ def detect_bottleneck(
     for s in sorted(stage_results, key=lambda x: x.effective_capacity):
         if s.stage == selected.stage or s.is_possible_victim:
             continue
-        if selected.effective_capacity > 0 and s.effective_capacity <= cap_threshold:
+        if (
+            selected.effective_capacity > 0
+            and selected.effective_capacity <= s.effective_capacity <= cap_threshold
+        ):
             pct_above = (
                 (s.effective_capacity - selected.effective_capacity)
                 / selected.effective_capacity
