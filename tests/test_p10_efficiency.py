@@ -69,6 +69,14 @@ def test_default_validated_false_rejects_invalid_dataframes():
         simulate_fix(bad_df, cap, det, rec)
 
 
+@pytest.mark.parametrize("validated_flag", [False, True])
+def test_detect_bottleneck_none_capacity_result_raises_value_error(validated_flag: bool):
+    """detect_bottleneck raises ValueError when capacity_result is None on both paths."""
+    valid_df = validate(generate_scenario("breakdown", seed=42)).raise_if_invalid()
+    with pytest.raises(ValueError, match="capacity_result"):
+        detect_bottleneck(valid_df, None, validated=validated_flag)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("partial_oee", [False, True])
 def test_validated_true_matches_validated_false_and_skips_redundant_validate(
     monkeypatch, partial_oee: bool
@@ -283,3 +291,32 @@ def test_import_uploaded_cached_keys_by_bytes_mapping_and_options(monkeypatch):
     assert res_cycle_min.data["std_cycle_sec"].iloc[0] == pytest.approx(
         res_a1.data["std_cycle_sec"].iloc[0] * 60.0
     )
+
+
+def test_scenario_and_upload_switching_no_stale_cache():
+    """Switching scenarios or uploaded datasets never returns stale cached pipeline results."""
+    _clear_app_caches()
+
+    sc_break = app._load_scenario_cached("breakdown")
+    sc_slow = app._load_scenario_cached("slow_tooling")
+    assert sc_break is not None and sc_slow is not None
+    df_break, _ = sc_break
+    df_slow, _ = sc_slow
+
+    b_break = app._run_baseline_pipeline_cached("scenario:breakdown", df_break, 100.0)
+    b_slow = app._run_baseline_pipeline_cached("scenario:slow_tooling", df_slow, 100.0)
+    assert b_break[1].primary_bottleneck != b_slow[1].primary_bottleneck or (
+        b_break[2].primary_root_cause != b_slow[2].primary_root_cause
+    )
+
+    # Switching from scenario to uploaded CSV with distinct dataset_id returns upload results.
+    df_up = df_break.drop(columns=["shift_index"], errors="ignore").copy()
+    df_up["units_processed"] = (df_up["units_processed"] * 0.5).round().astype(int)
+    csv_up = df_up.to_csv(index=False).encode("utf-8")
+    mapping = tuple((c, c) for c in df_up.columns)
+    imp_up, hash_up = app._import_uploaded_cached(
+        csv_up, "upload.csv", mapping, "auto", "minutes", "minutes", "seconds"
+    )
+    assert imp_up.data is not None
+    b_up = app._run_baseline_pipeline_cached(f"upload:{hash_up}", imp_up.data, 100.0)
+    assert b_up[0] != b_break[0]

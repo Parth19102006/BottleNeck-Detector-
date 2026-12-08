@@ -232,13 +232,16 @@ def detect_bottleneck(
     """
     if validated:
         clean_df = df
-        profile = capacity_result.profile or infer_profile(clean_df)
     else:
         val_res = validate(df)
         clean_df = val_res.raise_if_invalid()
         profile = val_res.profile
+
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
+
+    if validated:
+        profile = capacity_result.profile or infer_profile(clean_df)
 
     has_queue_data = profile.has_queue_end if profile else True
     has_starvation_data = profile.has_starvation if profile else True
