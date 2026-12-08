@@ -173,12 +173,24 @@ CUSTOM_CSS = """
         color: #64748B;
         margin-top: 0.5rem;
     }
+    @media (max-width: 768px) {
+        .block-container {
+            padding-top: 1.25rem;
+            padding-bottom: 2rem;
+        }
+        .hero-title {
+            font-size: 1.75rem;
+        }
+        .hero-subtitle {
+            font-size: 1rem;
+        }
+    }
 </style>
 """
 
 FEATURES = [
     {
-        "tag": "Module 01 · Active",
+        "tag": "Step 02 · Detection",
         "title": "Bottleneck Detection",
         "description": (
             "Pinpoint the exact workstation or process stage constraining overall "
@@ -186,7 +198,7 @@ FEATURES = [
         ),
     },
     {
-        "tag": "Module 02 · Active",
+        "tag": "Step 03 · Diagnosis",
         "title": "Root Cause Analysis",
         "description": (
             "Diagnose why a constraint is occurring—distinguishing between "
@@ -194,7 +206,7 @@ FEATURES = [
         ),
     },
     {
-        "tag": "Module 03 · Active",
+        "tag": "Step 04 · Actions",
         "title": "Smart Recommendations",
         "description": (
             "Surface targeted operational and engineering interventions ranked "
@@ -202,7 +214,7 @@ FEATURES = [
         ),
     },
     {
-        "tag": "Module 04 · Active",
+        "tag": "Step 05 · Simulation",
         "title": "What-if Simulation",
         "description": (
             "Model proposed changes before floor execution, estimate demand-aware "
@@ -234,16 +246,26 @@ def render_hero() -> None:
 
 
 def render_planned_capabilities() -> None:
-    """Render the overview of application capabilities and feature cards."""
+    """Render the overview of application capabilities and primary workflow."""
     st.markdown(
-        '<div class="section-heading">Capabilities</div>',
+        '<div class="section-heading">How Bottleneck Doctor Works</div>',
         unsafe_allow_html=True,
     )
-    st.write(
-        "Bottleneck Doctor guides teams through a structured continuous-improvement "
-        "loop: measuring stage capacity, identifying the primary line constraint, "
-        "diagnosing its underlying causes, recommending targeted interventions, "
-        "simulating capacity shifts, and estimating financial impact."
+    st.markdown(
+        """
+        <div class="flow-strip" style="border-top: none; margin-top: 0; padding-top: 0; margin-bottom: 1rem;" aria-label="Primary analysis workflow">
+            <span class="flow-node">1. Import or Select Data</span>
+            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-node">2. Identify Bottleneck</span>
+            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-node">3. Understand Root Cause</span>
+            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-node">4. Review Recommendations</span>
+            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-node">5. Simulate Impact</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
     cols = st.columns(4, gap="medium")
@@ -364,6 +386,7 @@ def render_dataset_controls() -> tuple[
     dataset_id = "none"
 
     with st.container(border=True):
+        st.caption("Active Production Dataset & Target Demand (synchronized across all tabs)")
         col_src, col_pick, col_dem = st.columns([1.2, 2.0, 1.5], gap="medium")
         with col_src:
             source_mode = st.radio(
@@ -1286,7 +1309,7 @@ def main() -> None:
     st.divider()
     st.markdown(
         '<p class="footer-note">'
-        "Bottleneck Doctor · Phases 0–7 Complete · Decision-support workspace for manufacturing bottleneck analysis."
+        "Bottleneck Doctor · Explainable, data-driven manufacturing bottleneck diagnosis and decision-support prototype."
         "</p>",
         unsafe_allow_html=True,
     )
