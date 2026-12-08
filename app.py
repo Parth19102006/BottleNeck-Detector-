@@ -14,6 +14,8 @@ from src.economics import SUPPORTED_CURRENCIES, FinancialInputs, estimate_financ
 from src.fixes import RecommendationResult, recommend_fixes
 from src.generator import SCENARIOS
 from src.importer import (
+    MAX_COLUMNS,
+    MAX_UPLOAD_BYTES,
     SUPPORTED_CYCLE_UNITS,
     SUPPORTED_DATE_FORMATS,
     SUPPORTED_TIME_UNITS,
@@ -390,26 +392,45 @@ def render_dataset_controls() -> tuple[
                 raw_bytes = uploaded_file.getvalue()
                 file_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
                 raw_df: pd.DataFrame | None = None
-                try:
-                    raw_df = pd.read_csv(
-                        io.BytesIO(raw_bytes),
-                        dtype=str,
-                        skipinitialspace=True,
-                        encoding="utf-8-sig",
-                        nrows=MAX_ROWS + 1,
-                    )
-                except pd.errors.EmptyDataError:
-                    import_res = ImportResult(ok=False, errors=["The file is empty."])
-                except UnicodeDecodeError:
+                if len(raw_bytes) > MAX_UPLOAD_BYTES:
                     import_res = ImportResult(
                         ok=False,
-                        errors=["The file is not valid UTF-8 text. Save it as 'CSV UTF-8'."],
+                        errors=[
+                            f"File size ({len(raw_bytes) / (1024 * 1024):.1f} MB) exceeds "
+                            f"the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit."
+                        ],
                     )
-                except (pd.errors.ParserError, ValueError, OSError) as exc:
+                else:
+                    try:
+                        raw_df = pd.read_csv(
+                            io.BytesIO(raw_bytes),
+                            dtype=str,
+                            skipinitialspace=True,
+                            encoding="utf-8-sig",
+                            nrows=MAX_ROWS + 1,
+                        )
+                    except pd.errors.EmptyDataError:
+                        import_res = ImportResult(ok=False, errors=["The file is empty."])
+                    except UnicodeDecodeError:
+                        import_res = ImportResult(
+                            ok=False,
+                            errors=["The file is not valid UTF-8 text. Save it as 'CSV UTF-8'."],
+                        )
+                    except (pd.errors.ParserError, ValueError, OSError) as exc:
+                        import_res = ImportResult(
+                            ok=False,
+                            errors=[f"Could not read the file as CSV: {exc}"],
+                        )
+
+                if raw_df is not None and len(raw_df.columns) > MAX_COLUMNS:
                     import_res = ImportResult(
                         ok=False,
-                        errors=[f"Could not read the file as CSV: {exc}"],
+                        errors=[
+                            f"Too many columns ({len(raw_df.columns)}). "
+                            f"Maximum supported is {MAX_COLUMNS} columns."
+                        ],
                     )
+                    raw_df = None
 
                 if raw_df is not None:
                     suggestion = suggest_column_mapping(raw_df.columns)

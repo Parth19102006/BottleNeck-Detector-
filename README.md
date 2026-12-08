@@ -1,29 +1,54 @@
 # Bottleneck Doctor
 
-**Intelligent Production Bottleneck Detection & Optimization**
+**An explainable, data-driven manufacturing bottleneck diagnosis and decision-support platform.**
 
-Bottleneck Doctor is a web application designed for production managers and manufacturing engineers to analyze production lines, resolve throughput constraints, and evaluate operational improvements before deploying them on the shop floor.
+**Live Application:** https://ekg6hxyzrgc8nwqhffk7ag.streamlit.app/  
+**GitHub Repository:** https://github.com/Parth19102006/BottleNeck-Detector-
+
+Bottleneck Doctor helps production managers and manufacturing engineers turn shift-level production records into clear capacity diagnostics, root-cause breakdowns, ranked improvement options, and demand-aware what-if and financial impact estimates.
 
 ---
 
 ## Problem Statement
 
-In multi-stage manufacturing lines, total output is limited by the most constrained workstation (the bottleneck). Production teams often struggle to:
+In multi-stage manufacturing lines, total output is governed by the most constrained workstation (the bottleneck). Manual spreadsheet checks and simplistic utilization averages often fail to:
 
-- Distinguish the true system bottleneck from localized symptoms such as upstream starvation or downstream blocking.
-- Identify the root causes behind lost capacity (downtime, slow cycle times, changeovers, or quality rework).
-- Quantify the financial and operational impact of an intervention before committing budget or floor time.
+- Distinguish the true system bottleneck from localized symptoms such as upstream starvation, downstream blocking, or victim stages.
+- Separate equipment downtime, speed degradation, defect losses, and structural under-capacity.
+- Quantify realistic capacity and financial impact before committing capital or shop-floor time.
 - Anticipate where the next bottleneck will shift once the current constraint is relieved.
 
-## Proposed Solution
+## Proposed Solution & System Architecture
 
-Bottleneck Doctor will provide an interactive, data-driven dashboard that:
+Bottleneck Doctor provides a modular, deterministic pipeline with **zero black-box ML/LLM dependencies**:
 
-1. **Identifies bottlenecks** across manufacturing production-line stages.
-2. **Diagnoses root causes** of production inefficiencies.
-3. **Recommends targeted solutions** to recover lost capacity.
-4. **Simulates interventions** and estimates their financial impact.
-5. **Predicts the next bottleneck** that will emerge after an intervention.
+```text
+Production Data (Preloaded Scenarios or External CSV + Column Mapping)
+  → Schema Validation & DataProfile (src/schema.py, src/importer.py)
+  → Data Quality Assessment (src/quality.py)
+  → Shift-Weighted Capacity & Loss Engine (src/capacity.py)
+  → Rule-Based Bottleneck Detection (src/detection.py)
+  → Root Cause Diagnosis (src/rootcause.py)
+  → Context-Aware Fix Recommendations (src/fixes.py)
+  → What-If Simulation Engine (src/simulator.py)
+  → Demand-Gated Financial Impact & ROI (src/economics.py)
+  → Interactive Streamlit Dashboard (app.py)
+```
+
+### Main Capabilities
+
+1. **External CSV Import & Data Quality:** Automatic alias mapping, manual overrides, explicit date/unit normalization, and missing-signal tracking (`DataProfile` & `DataQualityReport`).
+2. **Capacity & Loss Breakdown:** Shift-weighted `Rated`, `Available`, and `Effective` capacity alongside `Gross`/`Good` throughput and exact OEE loss reconciliation.
+3. **Explainable Bottleneck Detection:** Combines capacity, utilization, WIP queue trends, upstream blocking, downstream starvation, victim-stage checks, and near-tie guards into `Confirmed`, `Likely`, or `Insufficient Evidence` tiers.
+4. **Root Cause Diagnosis:** Ranks `Downtime`, `Slow Processing`, `Quality Loss`, and `Structural Under-Capacity` (when demand is provided) without fabricating totals when optional data is missing.
+5. **Context-Aware Recommendations:** Surfaces and ranks actionable fixes with adjacent-stage and buffer targeting.
+6. **What-If Simulation & Financial Impact:** Models explicit intervention assumptions, detects constraint shifts, and estimates `INR`/`USD` ROI and payback only when demand and full OEE data support quantification.
+
+### Future Scope
+
+- Machine-level and hourly-to-shift CSV aggregation.
+- Multi-product mix and changeover-matrix support.
+- Dynamic inter-stage buffer re-simulation and live factory pilot validation.
 
 ## Technology Stack
 

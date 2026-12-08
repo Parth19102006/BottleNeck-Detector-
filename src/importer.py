@@ -61,6 +61,8 @@ SUPPORTED_DATE_FORMATS = ("auto", "YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY", "tim
 SUPPORTED_TIME_UNITS = ("minutes", "hours")
 SUPPORTED_CYCLE_UNITS = ("seconds", "minutes")
 SUPPORTED_RATE_UNITS = ("units_per_hour",)
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB safety limit for CSV uploads
+MAX_COLUMNS = 60                     # Prevent widget/memory exhaustion on malformed CSVs
 
 
 @dataclass(frozen=True)
@@ -241,6 +243,13 @@ def import_production_data(
     """Map, normalize, and validate an external production DataFrame."""
     if not isinstance(df, pd.DataFrame):
         return ImportResult(ok=False, errors=["Input is not a DataFrame."])
+    if len(df.columns) > MAX_COLUMNS:
+        return ImportResult(
+            ok=False,
+            errors=[
+                f"Too many columns ({len(df.columns)}). Maximum supported is {MAX_COLUMNS} columns."
+            ],
+        )
 
     opts = options or ImportOptions()
     suggestion = suggest_column_mapping(df.columns)

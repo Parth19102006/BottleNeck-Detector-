@@ -211,3 +211,12 @@ def test_existing_canonical_csv_import_works():
 
     empty_res = import_csv(io.StringIO(""))
     assert empty_res.ok is False
+
+
+def test_excessive_column_count_rejected():
+    from src.importer import MAX_COLUMNS
+
+    wide_df = pd.DataFrame({f"col_{i}": [1] for i in range(MAX_COLUMNS + 5)})
+    res = import_production_data(wide_df)
+    assert res.ok is False
+    assert any("Too many columns" in e for e in res.errors)
