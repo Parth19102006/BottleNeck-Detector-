@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import pandas as pd
 
-from src.schema import DataProfile, validate
+from src.schema import DataProfile, infer_profile, validate
 
 
 @dataclass(frozen=True)
@@ -270,12 +270,22 @@ def _compute_stage_capacity(
     )
 
 
-def calculate_capacity(df: pd.DataFrame) -> LineCapacityResult:
+def calculate_capacity(
+    df: pd.DataFrame,
+    *,
+    validated: bool = False,
+    profile: DataProfile | None = None,
+) -> LineCapacityResult:
     """Validate production data and compute capacity metrics for each stage."""
-    val_res = validate(df)
-    clean_df = val_res.raise_if_invalid()
-    assert val_res.profile is not None
-    profile = val_res.profile
+    if validated:
+        clean_df = df
+        resolved_profile = profile or infer_profile(clean_df)
+    else:
+        val_res = validate(df)
+        clean_df = val_res.raise_if_invalid()
+        assert val_res.profile is not None
+        resolved_profile = val_res.profile
+    profile = resolved_profile
 
     warnings: list[str] = []
     if not profile.has_cycle_times:

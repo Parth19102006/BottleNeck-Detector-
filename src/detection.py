@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from src.capacity import LineCapacityResult, StageCapacity
-from src.schema import validate
+from src.schema import infer_profile, validate
 
 # Operational evidence thresholds
 HIGH_UTILIZATION_PCT = 90.0
@@ -215,6 +215,8 @@ def _confidence_label(score: int) -> str:
 def detect_bottleneck(
     df: pd.DataFrame,
     capacity_result: LineCapacityResult,
+    *,
+    validated: bool = False,
 ) -> BottleneckResult:
     """Identify the most likely bottleneck using capacity and operational evidence.
 
@@ -224,15 +226,23 @@ def detect_bottleneck(
         Validated production DataFrame (one row per stage per shift).
     capacity_result:
         ``LineCapacityResult`` produced by ``src.capacity.calculate_capacity``.
+    validated:
+        When ``True``, skips redundant ``validate(df)`` because the caller has
+        already validated ``df``.
     """
-    val_res = validate(df)
-    clean_df = val_res.raise_if_invalid()
+    if validated:
+        clean_df = df
+        profile = capacity_result.profile or infer_profile(clean_df)
+    else:
+        val_res = validate(df)
+        clean_df = val_res.raise_if_invalid()
+        profile = val_res.profile
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
 
-    has_queue_data = val_res.profile.has_queue_end if val_res.profile else True
-    has_starvation_data = val_res.profile.has_starvation if val_res.profile else True
-    has_blocking_data = val_res.profile.has_blocking if val_res.profile else True
+    has_queue_data = profile.has_queue_end if profile else True
+    has_starvation_data = profile.has_starvation if profile else True
+    has_blocking_data = profile.has_blocking if profile else True
 
     stages_sorted: list[StageCapacity] = sorted(
         capacity_result.stages,

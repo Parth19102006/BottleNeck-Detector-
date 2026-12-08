@@ -397,9 +397,12 @@ def recommend_fixes(
     capacity_result: LineCapacityResult,
     detection_result: BottleneckResult,
     rootcause_result: RootCauseResult,
+    *,
+    validated: bool = False,
 ) -> RecommendationResult:
     """Generate and rank context-aware recommendations for the diagnosed bottleneck."""
-    validate(df).raise_if_invalid()
+    if not validated:
+        validate(df).raise_if_invalid()
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
     if detection_result is None or not detection_result.primary_bottleneck:

@@ -11,7 +11,7 @@ import streamlit as st
 from src.capacity import LineCapacityResult, calculate_capacity
 from src.detection import BottleneckResult, detect_bottleneck
 from src.economics import SUPPORTED_CURRENCIES, FinancialInputs, estimate_financial_impact
-from src.fixes import RecommendationResult, recommend_fixes
+from src.fixes import Recommendation, RecommendationResult, recommend_fixes
 from src.generator import SCENARIOS
 from src.importer import (
     MAX_COLUMNS,
@@ -27,8 +27,13 @@ from src.importer import (
 )
 from src.quality import DataQualityReport, assess_data_quality
 from src.rootcause import RootCauseResult, analyze_root_cause
-from src.schema import MAX_ROWS, validate
-from src.simulator import SimulationAssumption, get_default_assumption, simulate_fix
+from src.schema import MAX_ROWS, ValidationResult, validate
+from src.simulator import (
+    SimulationAssumption,
+    SimulationResult,
+    get_default_assumption,
+    simulate_fix,
+)
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SCENARIO_FILES = {
@@ -369,6 +374,120 @@ def read_uploaded_csv_bytes(uploaded_file) -> tuple[bytes | None, ImportResult |
     return raw_bytes, None
 
 
+@st.cache_data(show_spinner=False)
+def _load_scenario_cached(scenario_key: str) -> tuple[pd.DataFrame, ValidationResult] | None:
+    """Load and validate a preloaded synthetic scenario once per scenario key."""
+    csv_path = SCENARIO_FILES[scenario_key]
+    if not csv_path.exists():
+        return None
+    df = pd.read_csv(csv_path)
+    val_res = validate(df)
+    if val_res.ok and val_res.data is not None:
+        return val_res.data, val_res
+    return df, val_res
+
+
+@st.cache_data(show_spinner=False)
+def _import_uploaded_cached(
+    raw_bytes: bytes,
+    filename: str,
+    mapping_items: tuple[tuple[str, str], ...],
+    date_format: str,
+    downtime_unit: str,
+    scheduled_unit: str,
+    cycle_time_unit: str,
+) -> tuple[ImportResult, str]:
+    """Parse, map, normalize, and validate uploaded CSV bytes once per unique inputs."""
+    try:
+        raw_df = pd.read_csv(
+            io.BytesIO(raw_bytes),
+            dtype=str,
+            skipinitialspace=True,
+            encoding="utf-8-sig",
+            nrows=MAX_ROWS + 1,
+        )
+    except pd.errors.EmptyDataError:
+        return ImportResult(ok=False, errors=["The file is empty."]), f"invalid_{filename}"
+    except UnicodeDecodeError:
+        return (
+            ImportResult(
+                ok=False,
+                errors=["The file is not valid UTF-8 text. Save it as 'CSV UTF-8'."],
+            ),
+            f"invalid_{filename}",
+        )
+    except (pd.errors.ParserError, ValueError, OSError) as exc:
+        return (
+            ImportResult(ok=False, errors=[f"Could not read the file as CSV: {exc}"]),
+            f"invalid_{filename}",
+        )
+
+    if len(raw_df.columns) > MAX_COLUMNS:
+        return (
+            ImportResult(
+                ok=False,
+                errors=[
+                    f"Too many columns ({len(raw_df.columns)}). "
+                    f"Maximum supported is {MAX_COLUMNS} columns."
+                ],
+            ),
+            f"invalid_{filename}",
+        )
+
+    options = ImportOptions(
+        date_format=date_format,
+        downtime_unit=downtime_unit,
+        scheduled_unit=scheduled_unit,
+        cycle_time_unit=cycle_time_unit,
+    )
+    return import_uploaded_dataframe(
+        raw_df,
+        filename,
+        column_mapping=dict(mapping_items),
+        options=options,
+    )
+
+
+@st.cache_data(show_spinner=False)
+def _run_baseline_pipeline_cached(
+    dataset_id: str,
+    _df_input: pd.DataFrame,
+    demand_per_hr: float | None,
+) -> tuple[LineCapacityResult, BottleneckResult, RootCauseResult, RecommendationResult]:
+    """Run capacity, detection, root-cause, and fix ranking once per (dataset_id, demand)."""
+    _ = dataset_id
+    cap_res = calculate_capacity(_df_input, validated=True)
+    det_res = detect_bottleneck(_df_input, cap_res, validated=True)
+    rc_res = analyze_root_cause(
+        _df_input, cap_res, det_res, demand_per_hr=demand_per_hr, validated=True
+    )
+    fix_res = recommend_fixes(_df_input, cap_res, det_res, rc_res, validated=True)
+    return cap_res, det_res, rc_res, fix_res
+
+
+@st.cache_data(show_spinner=False)
+def _run_simulation_cached(
+    dataset_id: str,
+    _df_input: pd.DataFrame,
+    _cap_result: LineCapacityResult,
+    _det_result: BottleneckResult,
+    recommendation: Recommendation,
+    assumption: SimulationAssumption,
+    demand_per_hr: float | None,
+) -> SimulationResult:
+    """Run what-if simulation once per (dataset_id, recommendation, assumption, demand)."""
+    _ = dataset_id
+    return simulate_fix(
+        _df_input,
+        _cap_result,
+        _det_result,
+        recommendation,
+        assumption=assumption,
+        demand_per_hr=demand_per_hr,
+        validated=True,
+    )
+
+
 def import_uploaded_dataframe(
     raw_df: pd.DataFrame,
     filename: str,
@@ -392,12 +511,14 @@ def render_dataset_controls() -> tuple[
     str,
     str | None,
     ImportResult | None,
+    ValidationResult | None,
 ]:
     """Single shared dataset and demand selector so all tabs stay synchronized."""
     df_input: pd.DataFrame | None = None
     demand_per_hr: float | None = None
     scenario_key: str | None = None
     import_res: ImportResult | None = None
+    scenario_val_res: ValidationResult | None = None
     dataset_id = "none"
 
     with st.container(border=True):
@@ -425,9 +546,9 @@ def render_dataset_controls() -> tuple[
                 demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
                 st.metric("Target Demand (Scenario)", f"{demand_per_hr:.1f} units/hr")
 
-            csv_path = SCENARIO_FILES[scenario_key]
-            if csv_path.exists():
-                df_input = pd.read_csv(csv_path)
+            loaded = _load_scenario_cached(scenario_key)
+            if loaded is not None:
+                df_input, scenario_val_res = loaded
                 dataset_id = f"scenario_{scenario_key}"
         else:
             with col_pick:
@@ -554,28 +675,26 @@ def render_dataset_controls() -> tuple[
                             if chosen != "(Ignore)":
                                 explicit_mapping[str(src_col)] = chosen
 
-                    options = ImportOptions(
-                        date_format=date_fmt,
-                        downtime_unit=down_unit,
-                        scheduled_unit=sched_unit,
-                        cycle_time_unit=cyc_unit,
-                    )
-                    import_res, dataset_id = import_uploaded_dataframe(
-                        raw_df,
+                    import_res, dataset_id = _import_uploaded_cached(
+                        raw_bytes,
                         uploaded_file.name,
-                        column_mapping=explicit_mapping,
-                        options=options,
+                        tuple(sorted(explicit_mapping.items())),
+                        date_fmt,
+                        down_unit,
+                        sched_unit,
+                        cyc_unit,
                     )
                     if import_res.ok and import_res.data is not None:
                         df_input = import_res.data
 
-    return df_input, demand_per_hr, dataset_id, scenario_key, import_res
+    return df_input, demand_per_hr, dataset_id, scenario_key, import_res, scenario_val_res
 
 
 def render_data_section(
     df_input: pd.DataFrame | None,
     scenario_key: str | None,
     import_res: ImportResult | None,
+    scenario_val_res: ValidationResult | None = None,
 ) -> None:
     """Render the Data Explorer, template download, and import/validation status."""
     st.markdown(
@@ -630,6 +749,8 @@ def render_data_section(
         val_for_dq = (
             import_res.validation_result
             if (import_res is not None and import_res.validation_result is not None)
+            else scenario_val_res
+            if scenario_val_res is not None
             else validate(df_input)
         )
         if val_for_dq.ok:
@@ -1130,13 +1251,14 @@ def render_simulation_section(
         unit=default_assump.unit,
         description=default_assump.description,
     )
-    sim_res = simulate_fix(
+    sim_res = _run_simulation_cached(
+        dataset_id,
         df_input,
         cap_result,
         det_result,
         selected_rec,
-        assumption=custom_assump,
-        demand_per_hr=demand_per_hr,
+        custom_assump,
+        demand_per_hr,
     )
     fin_res = estimate_financial_impact(
         sim_res,
@@ -1238,7 +1360,14 @@ def main() -> None:
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
     render_hero()
-    df_input, demand_per_hr, dataset_id, scenario_key, import_res = render_dataset_controls()
+    (
+        df_input,
+        demand_per_hr,
+        dataset_id,
+        scenario_key,
+        import_res,
+        scenario_val_res,
+    ) = render_dataset_controls()
 
     cap_result: LineCapacityResult | None = None
     det_result: BottleneckResult | None = None
@@ -1246,12 +1375,11 @@ def main() -> None:
     fix_result: RecommendationResult | None = None
 
     if df_input is not None:
-        cap_result = calculate_capacity(df_input)
-        det_result = detect_bottleneck(df_input, cap_result)
-        rc_result = analyze_root_cause(
-            df_input, cap_result, det_result, demand_per_hr=demand_per_hr
+        cap_result, det_result, rc_result, fix_result = _run_baseline_pipeline_cached(
+            dataset_id,
+            df_input,
+            demand_per_hr,
         )
-        fix_result = recommend_fixes(df_input, cap_result, det_result, rc_result)
 
     (
         tab_overview,
@@ -1279,7 +1407,7 @@ def main() -> None:
         render_production_line_concept()
 
     with tab_data:
-        render_data_section(df_input, scenario_key, import_res)
+        render_data_section(df_input, scenario_key, import_res, scenario_val_res)
 
     with tab_capacity:
         if cap_result is not None:

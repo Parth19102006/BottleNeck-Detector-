@@ -375,6 +375,8 @@ def simulate_fix(
     recommendation: Recommendation,
     assumption: SimulationAssumption | None = None,
     demand_per_hr: float | None = None,
+    *,
+    validated: bool = False,
 ) -> SimulationResult:
     """Simulate applying a Phase 5 recommendation and recalculate line capacity.
 
@@ -394,8 +396,10 @@ def simulate_fix(
     demand_per_hr:
         Optional production demand (units/hr) used to cap capacity-based
         upper-bound throughput estimates.
+    validated:
+        When ``True``, skips redundant ``validate(df)`` on entry.
     """
-    clean_df = validate(df).raise_if_invalid()
+    clean_df = df if validated else validate(df).raise_if_invalid()
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
     if detection_result is None or not detection_result.primary_bottleneck:
@@ -423,8 +427,8 @@ def simulate_fix(
         warnings=warnings,
     )
 
-    sim_cap = calculate_capacity(sim_df)
-    sim_det = detect_bottleneck(sim_df, sim_cap)
+    sim_cap = calculate_capacity(sim_df, validated=True, profile=capacity_result.profile)
+    sim_det = detect_bottleneck(sim_df, sim_cap, validated=True)
 
     orig_stages = sorted(capacity_result.stages, key=lambda s: s.stage_order)
     sim_stages = sorted(sim_cap.stages, key=lambda s: s.stage_order)

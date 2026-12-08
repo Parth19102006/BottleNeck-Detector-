@@ -470,6 +470,14 @@ def _build_data_profile(
     )
 
 
+def infer_profile(clean_df: pd.DataFrame) -> DataProfile:
+    """Infer ``DataProfile`` from an already-validated canonical DataFrame."""
+    present_optional = {
+        col for col in OPTIONAL_COLUMNS if col in clean_df.columns and clean_df[col].notna().all()
+    }
+    return _build_data_profile(clean_df, present_optional)
+
+
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #

@@ -305,6 +305,8 @@ def analyze_root_cause(
     capacity_result: LineCapacityResult,
     detection_result: BottleneckResult,
     demand_per_hr: float | None = None,
+    *,
+    validated: bool = False,
 ) -> RootCauseResult:
     """Analyze root causes for the detected bottleneck and all line stages.
 
@@ -319,8 +321,11 @@ def analyze_root_cause(
     demand_per_hr:
         Optional production demand in units/hour. When ``None``, structural
         under-capacity analysis is marked unavailable rather than guessed.
+    validated:
+        When ``True``, skips redundant ``validate(df)`` because ``df`` is
+        already validated.
     """
-    clean_df = validate(df).raise_if_invalid()
+    clean_df = df if validated else validate(df).raise_if_invalid()
     if capacity_result is None or not capacity_result.stages:
         raise ValueError("capacity_result must contain at least one StageCapacity.")
     if detection_result is None or not detection_result.primary_bottleneck:
