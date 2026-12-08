@@ -1,5 +1,7 @@
 """Phase 8.4 intervention, simulation, and economics validation tests (Tests A-H)."""
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from src.capacity import calculate_capacity
@@ -93,22 +95,57 @@ def test_e_and_f_starvation_and_blocking_do_not_inflate_machine_capacity_or_roi(
 
 def test_g_combined_interventions_do_not_double_count_or_exceed_physical_bounds():
     df, cap, det, _, fx = _pipeline("breakdown")
+    df_orig = df.copy(deep=True)
     dt_rec = next(r for r in fx.recommendations if r.fix_id == "dt_preventive_maint")
-    sim1 = simulate_fix(df, cap, det, dt_rec, demand_per_hr=80.0)
+    ql_rec = next(r for r in fx.recommendations if r.fix_id == "ql_defect_investigation")
 
-    # Apply a 50% downtime reduction + 50% defect reduction sequentially on modified copy
+    # Individual interventions from baseline
+    sim_dt = simulate_fix(df, cap, det, dt_rec, demand_per_hr=80.0)
+    sim_ql = simulate_fix(df, cap, det, ql_rec, demand_per_hr=80.0)
+    p_base = next(s for s in sim_dt.stage_simulations if s.stage == "Painting")
+    p_dt = next(s for s in sim_dt.stage_simulations if s.stage == "Painting")
+    p_ql = next(s for s in sim_ql.stage_simulations if s.stage == "Painting")
+
+    # Apply downtime reduction (40%) then quality improvement (50%) sequentially
     df2 = df.copy(deep=True)
     df2["downtime_min"] = df2["downtime_min"].astype(float)
     mask = df2["stage"] == "Painting"
     df2.loc[mask, "downtime_min"] = df2.loc[mask, "downtime_min"] * 0.60
     cap2 = calculate_capacity(df2)
     det2 = detect_bottleneck(df2, cap2)
-    ql_rec = next(r for r in fx.recommendations if r.fix_id == "ql_defect_investigation")
-    sim2 = simulate_fix(df2, cap2, det2, ql_rec, demand_per_hr=80.0)
+    sim_combined = simulate_fix(df2, cap2, det2, ql_rec, demand_per_hr=80.0)
 
-    painting2 = next(s for s in sim2.stage_simulations if s.stage == "Painting")
-    assert painting2.simulated_effective_capacity <= cap2.get_stage("Painting").rated_capacity
-    assert sim2.simulated_line_capacity >= sim1.simulated_line_capacity
+    p_comb = next(s for s in sim_combined.stage_simulations if s.stage == "Painting")
+    rated_painting = cap.get_stage("Painting").rated_capacity
+
+    # Independent shift-level formula: rated_capacity * availability * performance * quality
+    p_rows = df.loc[df["stage"] == "Painting"].copy()
+    sched_hr = p_rows["scheduled_min"].astype(float) / 60.0
+    rated = p_rows["machines"].astype(float) * p_rows["rated_rate"].astype(float)
+    avail_1x = (p_rows["scheduled_min"].astype(float) - p_rows["downtime_min"].astype(float) * 0.60) / p_rows["scheduled_min"].astype(float)
+    avail_2x = (p_rows["scheduled_min"].astype(float) - p_rows["downtime_min"].astype(float) * 0.36) / p_rows["scheduled_min"].astype(float)
+    perf = (p_rows["std_cycle_sec"].astype(float) / p_rows["actual_cycle_sec"].astype(float)).clip(upper=1.0)
+    units = p_rows["units_processed"].astype(float)
+    def_1x = np.rint(p_rows["defects"].astype(float) * 0.50)
+    def_2x = np.rint(def_1x * 0.50)
+    qual_1x = (units - def_1x) / units
+    qual_2x = (units - def_2x) / units
+
+    expected_combined_eff = float((rated * avail_1x * perf * qual_1x * sched_hr).sum() / sched_hr.sum())
+    double_dt_eff = float((rated * avail_2x * perf * qual_1x * sched_hr).sum() / sched_hr.sum())
+    double_ql_eff = float((rated * avail_1x * perf * qual_2x * sched_hr).sum() / sched_hr.sum())
+
+    assert p_comb.simulated_effective_capacity == pytest.approx(expected_combined_eff, rel=1e-6)
+    assert p_comb.simulated_effective_capacity <= rated_painting
+    # Fail if either intervention were accidentally applied twice
+    assert p_comb.simulated_effective_capacity != pytest.approx(double_dt_eff, abs=1e-2)
+    assert p_comb.simulated_effective_capacity != pytest.approx(double_ql_eff, abs=1e-2)
+    # Combined gain is multiplicative, not naive sum of individual gains
+    dt_gain = p_dt.simulated_effective_capacity - p_base.original_effective_capacity
+    ql_gain = p_ql.simulated_effective_capacity - p_base.original_effective_capacity
+    comb_gain = p_comb.simulated_effective_capacity - p_base.original_effective_capacity
+    assert comb_gain != pytest.approx(dt_gain + ql_gain, abs=1e-2)
+    pd.testing.assert_frame_equal(df, df_orig)
 
 
 def test_h_demand_constraint_caps_throughput_and_financial_benefits():

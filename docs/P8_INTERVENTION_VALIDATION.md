@@ -1,6 +1,6 @@
 # Phase 8.4 — Recommendation, Simulation & Economics Validation Report
 
-**Test Suite:** `tests/test_intervention_validation.py` (`9 passed`)
+**Test Suite:** `tests/test_intervention_validation.py` (`8 passed`)
 
 ---
 
@@ -14,7 +14,7 @@
 | **D** | Add machine (`uc_add_machine`) | Raises rated & line capacity up to next stage | Line capacity rises to Assembly (`83.91 u/hr`) | **PASS** |
 | **E** | Starvation reduction (`st_upstream_avail`) | Adjusts `starved_min` only; no capacity/ROI gain | `capacity_gain = 0.0`, `is_quantifiable = False` | **PASS** |
 | **F** | Blocking reduction (`bl_downstream_cap`) | Adjusts `blocked_min` only; no capacity/ROI gain | `capacity_gain = 0.0`, `is_quantifiable = False` | **PASS** |
-| **G** | Combined downtime + quality interventions | No double-counting; stays `<= rated_capacity` | Reconciles within physical rated capacity | **PASS** |
+| **G** | Combined downtime (`40%`) + quality (`50%`) interventions | Matches independent `R×A×P×Q` without double-counting | Matches independent formula (`<= rated`); rejects 2x application and naive gain sum | **PASS** |
 | **H** | Demand constraint (`demand = 70 u/hr` < `83.91`) | Upper-bound throughput & ROI capped by demand | `estimated_upper_bound_throughput = 70.0 u/hr` | **PASS** |
 
 ---
