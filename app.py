@@ -126,6 +126,7 @@ CUSTOM_CSS = """
         font-size: 1.05rem;
         font-weight: 650;
         color: #0F172A;
+        margin-top: 0;
         margin-bottom: 0.5rem;
     }
     .feature-desc {
