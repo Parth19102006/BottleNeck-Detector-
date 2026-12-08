@@ -177,12 +177,33 @@ CUSTOM_CSS = """
         .block-container {
             padding-top: 1.25rem;
             padding-bottom: 2rem;
+            padding-left: 1rem;
+            padding-right: 1rem;
         }
         .hero-title {
             font-size: 1.75rem;
         }
         .hero-subtitle {
             font-size: 1rem;
+        }
+        .hero-intro {
+            font-size: 0.95rem;
+        }
+        .feature-card {
+            height: auto;
+            margin-bottom: 0.75rem;
+        }
+        .concept-box {
+            padding: 1rem;
+        }
+        .flow-strip {
+            gap: 0.35rem;
+        }
+        .flow-node {
+            font-size: 0.78rem;
+            padding: 0.3rem 0.55rem;
+            max-width: 100%;
+            word-break: break-word;
         }
     }
 </style>
@@ -293,17 +314,11 @@ def render_production_line_concept() -> None:
         """
         <div class="concept-box">
             <p>
-                A manufacturing production line operates as a sequence of interdependent
-                stations—such as material preparation, machining, assembly, inspection,
-                and packaging. Because each stage depends on the output of the preceding
-                stage, total line output is governed by the single slowest or most
-                constrained station: the <strong>bottleneck</strong>.
-            </p>
-            <p>
-                Improving a non-bottleneck station rarely increases finished-goods output
-                and can instead build excess work-in-process (WIP) inventory. Focusing
-                improvements on the active bottleneck—and anticipating how the constraint
-                shifts afterward—maximizes throughput and capital efficiency.
+                A production line is a sequence of interdependent stages where total
+                throughput is governed by the single most constrained stage (the
+                <strong>bottleneck</strong>). Improving an unconstrained stage rarely raises
+                finished output, whereas relieving the active bottleneck increases line
+                capacity—and may shift the constraint to another stage.
             </p>
             <div class="flow-strip" aria-label="Conceptual production line flow">
                 <span class="flow-node">1. Receiving &amp; Prep</span>
@@ -390,23 +405,25 @@ def render_dataset_controls() -> tuple[
         col_src, col_pick, col_dem = st.columns([1.2, 2.0, 1.5], gap="medium")
         with col_src:
             source_mode = st.radio(
-                "Active Data Source",
+                "Choose Data Source",
                 options=["Preloaded Scenario", "Uploaded CSV"],
                 horizontal=True,
                 key="global_source_mode",
+                help="Explore a built-in demonstration scenario or upload your own factory CSV.",
             )
 
         if source_mode == "Preloaded Scenario":
             with col_pick:
                 scenario_key = st.selectbox(
-                    "Scenario",
+                    "Select Demonstration Scenario",
                     options=list(SCENARIO_FILES.keys()),
                     format_func=lambda k: SCENARIOS[k].title,
                     key="global_scenario_select",
+                    help="Synthetic scenarios with preconfigured line demand.",
                 )
             with col_dem:
                 demand_per_hr = SCENARIOS[scenario_key].demand_per_hr
-                st.metric("Configured Demand", f"{demand_per_hr:.1f} units/hr")
+                st.metric("Target Demand (Scenario)", f"{demand_per_hr:.1f} units/hr")
 
             csv_path = SCENARIO_FILES[scenario_key]
             if csv_path.exists():
@@ -415,10 +432,10 @@ def render_dataset_controls() -> tuple[
         else:
             with col_pick:
                 uploaded_file = st.file_uploader(
-                    "Upload Production CSV",
+                    "Upload Your Own Factory CSV",
                     type=["csv"],
                     key="global_csv_uploader",
-                    help="Supports canonical and external factory CSVs. Configure mapping below if needed.",
+                    help="Upload shift-level production records (max 10 MB). Configure mapping below if needed.",
                 )
             with col_dem:
                 provide_demand = st.checkbox(
