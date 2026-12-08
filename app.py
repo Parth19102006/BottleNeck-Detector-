@@ -26,7 +26,7 @@ from src.importer import (
     suggest_column_mapping,
 )
 from src.quality import DataQualityReport, assess_data_quality
-from src.rootcause import RootCauseResult, analyze_root_cause
+from src.rootcause import RootCauseResult, StageRootCause, analyze_root_cause
 from src.schema import MAX_ROWS, ValidationResult, validate
 from src.simulator import (
     SimulationAssumption,
@@ -115,7 +115,7 @@ CUSTOM_CSS = """
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
     .feature-tag {
-        font-size: 0.72rem;
+        font-size: 0.8rem;
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.06em;
@@ -169,14 +169,27 @@ CUSTOM_CSS = """
         font-weight: 600;
     }
     .flow-arrow {
-        color: #64748B;
+        color: #475569;
         font-weight: 600;
         font-size: 0.95rem;
     }
     .footer-note {
-        font-size: 0.84rem;
-        color: #64748B;
+        font-size: 0.9rem;
+        color: #475569;
         margin-top: 0.5rem;
+    }
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    [tabindex]:focus-visible,
+    [role="tab"]:focus-visible,
+    [role="button"]:focus-visible,
+    [data-baseweb="select"] *:focus-visible {
+        outline: 2px solid #1D4ED8 !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.2) !important;
     }
     @media (max-width: 768px) {
         .block-container {
@@ -205,9 +218,13 @@ CUSTOM_CSS = """
             gap: 0.35rem;
         }
         .flow-node {
-            font-size: 0.78rem;
+            font-size: 0.8rem;
             padding: 0.3rem 0.55rem;
             max-width: 100%;
+            word-break: break-word;
+        }
+        .section-heading {
+            font-size: 1.15rem;
             word-break: break-word;
         }
     }
@@ -255,7 +272,7 @@ def render_hero() -> None:
     st.markdown(
         """
         <div class="status-badge">
-            <span class="status-dot"></span>
+            <span class="status-dot" aria-hidden="true"></span>
             <span>Manufacturing Intelligence · Hackathon Prototype</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
@@ -274,20 +291,20 @@ def render_hero() -> None:
 def render_planned_capabilities() -> None:
     """Render the overview of application capabilities and primary workflow."""
     st.markdown(
-        '<div class="section-heading">How Bottleneck Doctor Works</div>',
+        '<h2 class="section-heading">How Bottleneck Doctor Works</h2>',
         unsafe_allow_html=True,
     )
     st.markdown(
         """
         <div class="flow-strip" style="border-top: none; margin-top: 0; padding-top: 0; margin-bottom: 1rem;" aria-label="Primary analysis workflow">
             <span class="flow-node">1. Import or Select Data</span>
-            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-arrow" aria-hidden="true">&rarr;</span>
             <span class="flow-node">2. Identify Bottleneck</span>
-            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-arrow" aria-hidden="true">&rarr;</span>
             <span class="flow-node">3. Understand Root Cause</span>
-            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-arrow" aria-hidden="true">&rarr;</span>
             <span class="flow-node">4. Review Recommendations</span>
-            <span class="flow-arrow">&rarr;</span>
+            <span class="flow-arrow" aria-hidden="true">&rarr;</span>
             <span class="flow-node">5. Simulate Impact</span>
         </div>
         """,
@@ -301,7 +318,7 @@ def render_planned_capabilities() -> None:
                 f"""
                 <div class="feature-card">
                     <div class="feature-tag">{feature["tag"]}</div>
-                    <div class="feature-title">{feature["title"]}</div>
+                    <h3 class="feature-title">{feature["title"]}</h3>
                     <p class="feature-desc">{feature["description"]}</p>
                 </div>
                 """,
@@ -312,7 +329,7 @@ def render_planned_capabilities() -> None:
 def render_production_line_concept() -> None:
     """Render a concise explanation of how production-line constraints work."""
     st.markdown(
-        '<div class="section-heading">Understanding the Production-Line Concept</div>',
+        '<h2 class="section-heading">Understanding the Production-Line Concept</h2>',
         unsafe_allow_html=True,
     )
     st.markdown(
@@ -327,13 +344,13 @@ def render_production_line_concept() -> None:
             </p>
             <div class="flow-strip" aria-label="Conceptual production line flow">
                 <span class="flow-node">1. Receiving &amp; Prep</span>
-                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-arrow" aria-hidden="true">&rarr;</span>
                 <span class="flow-node">2. Processing</span>
-                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-arrow" aria-hidden="true">&rarr;</span>
                 <span class="flow-node">3. Assembly</span>
-                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-arrow" aria-hidden="true">&rarr;</span>
                 <span class="flow-node">4. Quality Check</span>
-                <span class="flow-arrow">&rarr;</span>
+                <span class="flow-arrow" aria-hidden="true">&rarr;</span>
                 <span class="flow-node">5. Packaging</span>
             </div>
         </div>
@@ -698,7 +715,7 @@ def render_data_section(
 ) -> None:
     """Render the Data Explorer, template download, and import/validation status."""
     st.markdown(
-        '<div class="section-heading">Production Data Explorer &amp; Validation</div>',
+        '<h2 class="section-heading">Production Data Explorer &amp; Validation</h2>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -775,7 +792,7 @@ def render_data_section(
 def render_capacity_section(cap_result: LineCapacityResult) -> None:
     """Render Phase 2 stage-level capacity metrics and loss breakdown."""
     st.markdown(
-        '<div class="section-heading">Stage-Level Capacity &amp; Loss Analysis</div>',
+        '<h2 class="section-heading">Stage-Level Capacity &amp; Loss Analysis</h2>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -886,7 +903,7 @@ def render_capacity_section(cap_result: LineCapacityResult) -> None:
 def render_detection_section(det_result: BottleneckResult) -> None:
     """Render Phase 3 bottleneck detection results and operational evidence."""
     st.markdown(
-        '<div class="section-heading">Bottleneck Detection &amp; Operational Evidence</div>',
+        '<h2 class="section-heading">Bottleneck Detection &amp; Operational Evidence</h2>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -974,10 +991,84 @@ def render_detection_section(det_result: BottleneckResult) -> None:
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 
+def build_root_cause_loss_summary_rows(primary: StageRootCause) -> list[dict[str, str]]:
+    """Build accessible table rows for root-cause loss and gap values."""
+    rows: list[dict[str, str]] = [
+        {"Loss Category": "Downtime Loss", "Rate": f"{primary.downtime_loss:.2f} u/hr"},
+        {
+            "Loss Category": "Speed Loss",
+            "Rate": f"{primary.speed_loss:.2f} u/hr"
+            if primary.speed_loss is not None
+            else "Unavailable",
+        },
+        {
+            "Loss Category": "Quality Loss",
+            "Rate": f"{primary.quality_loss:.2f} u/hr"
+            if primary.quality_loss is not None
+            else "Unavailable",
+        },
+        {
+            "Loss Category": "Total Operational Loss",
+            "Rate": f"{primary.total_operational_loss:.2f} u/hr"
+            if primary.total_operational_loss is not None
+            else "Unavailable (missing speed or quality data)",
+        },
+    ]
+    if primary.structural_gap_units_hr is not None and primary.structural_gap_units_hr > 0:
+        rows.append(
+            {
+                "Loss Category": "Structural Demand Gap",
+                "Rate": f"{primary.structural_gap_units_hr:.2f} u/hr",
+            }
+        )
+    return rows
+
+
+def format_root_cause_loss_summary(primary: StageRootCause) -> str:
+    """Return a concise text summary of measurable and unavailable root-cause losses."""
+    speed_txt = f"{primary.speed_loss:.2f} u/hr" if primary.speed_loss is not None else "Unavailable"
+    qual_txt = f"{primary.quality_loss:.2f} u/hr" if primary.quality_loss is not None else "Unavailable"
+    tot_txt = (
+        f"{primary.total_operational_loss:.2f} u/hr"
+        if primary.total_operational_loss is not None
+        else "Unavailable"
+    )
+    parts = [
+        f"Downtime Loss {primary.downtime_loss:.2f} u/hr",
+        f"Speed Loss {speed_txt}",
+        f"Quality Loss {qual_txt}",
+        f"Total Operational Loss {tot_txt}",
+    ]
+    if primary.structural_gap_units_hr is not None and primary.structural_gap_units_hr > 0:
+        parts.append(f"Structural Demand Gap {primary.structural_gap_units_hr:.2f} u/hr")
+    return f"Loss summary for {primary.stage}: " + "; ".join(parts) + "."
+
+
+def build_demand_comparison_summary_rows(rc_result: RootCauseResult) -> list[dict[str, str]]:
+    """Build accessible table rows comparing stage capacities against target demand."""
+    if not rc_result.demand_available or rc_result.demand_per_hr is None:
+        return []
+    demand_str = f"{rc_result.demand_per_hr:.2f} u/hr"
+    rows: list[dict[str, str]] = []
+    for stg in sorted(rc_result.stage_analyses, key=lambda s: s.stage_order):
+        rows.append(
+            {
+                "Stage": stg.stage,
+                "Rated Cap": f"{stg.rated_capacity:.2f} u/hr",
+                "Available Cap": f"{stg.available_capacity:.2f} u/hr",
+                "Effective Cap": f"{stg.effective_capacity:.2f} u/hr"
+                if stg.effective_capacity is not None
+                else "Unavailable",
+                "Target Demand": demand_str,
+            }
+        )
+    return rows
+
+
 def render_root_cause_section(rc_result: RootCauseResult) -> None:
     """Render Phase 4 root-cause diagnosis for the detected bottleneck."""
     st.markdown(
-        '<div class="section-heading">Root Cause Analysis</div>',
+        '<h2 class="section-heading">Root Cause Analysis</h2>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -1049,6 +1140,13 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
             margin=dict(l=20, r=20, t=45, b=20),
         )
         st.plotly_chart(fig_loss, use_container_width=True)
+        st.caption(format_root_cause_loss_summary(primary))
+        with st.expander("Accessible table: Capacity loss breakdown", expanded=False):
+            st.dataframe(
+                pd.DataFrame(build_root_cause_loss_summary_rows(primary)),
+                use_container_width=True,
+                hide_index=True,
+            )
         if primary.total_operational_loss is None:
             st.caption(
                 "Total operational loss and percentage shares are unavailable because "
@@ -1079,6 +1177,12 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
                 margin=dict(l=20, r=20, t=45, b=20),
             )
             st.plotly_chart(fig_dem, use_container_width=True)
+            with st.expander("Accessible table: Demand vs. stage capacity", expanded=False):
+                st.dataframe(
+                    pd.DataFrame(build_demand_comparison_summary_rows(rc_result)),
+                    use_container_width=True,
+                    hide_index=True,
+                )
         else:
             st.info(
                 "Supply production demand (units/hr) in the data bar above to compare stage capacity against demand."
@@ -1088,7 +1192,7 @@ def render_root_cause_section(rc_result: RootCauseResult) -> None:
 def render_recommendations_section(fix_result: RecommendationResult) -> None:
     """Render Phase 5 context-aware solution recommendations."""
     st.markdown(
-        '<div class="section-heading">Context-Aware Solution Recommendations</div>',
+        '<h2 class="section-heading">Context-Aware Solution Recommendations</h2>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -1125,6 +1229,64 @@ def render_recommendations_section(fix_result: RecommendationResult) -> None:
             st.caption(f"Ranking rationale: {rec.ranking_reason}")
 
 
+def build_simulation_comparison_rows(sim_res: SimulationResult) -> tuple[str, list[dict[str, str]]]:
+    """Build accessible stage comparison rows for original vs. simulated capacity."""
+    sim_df = sim_res.to_dataframe()
+    use_effective = bool(
+        sim_df["original_effective_capacity"].notna().all()
+        and sim_df["simulated_effective_capacity"].notna().all()
+    )
+    basis_label = (
+        "Effective Capacity"
+        if use_effective
+        else "Available Capacity (Partial; Effective Capacity Unavailable)"
+    )
+    rows: list[dict[str, str]] = []
+    for _, row in sim_df.iterrows():
+        if use_effective:
+            orig_val = float(row["original_effective_capacity"])
+            sim_val = float(row["simulated_effective_capacity"])
+        else:
+            orig_val = float(row["original_available_capacity"])
+            sim_val = float(row["simulated_available_capacity"])
+        diff = sim_val - orig_val
+        rows.append(
+            {
+                "Stage": str(row["stage"]),
+                f"Original {basis_label.split(' (')[0]}": f"{orig_val:.2f} u/hr",
+                f"Simulated {basis_label.split(' (')[0]}": f"{sim_val:.2f} u/hr",
+                "Change": f"{diff:+.2f} u/hr",
+            }
+        )
+    return basis_label, rows
+
+
+def format_simulation_summary(sim_res: SimulationResult) -> str:
+    """Return a concise text summary of baseline vs. simulated capacity and throughput."""
+    if sim_res.simulated_line_capacity is not None and sim_res.original_line_capacity is not None:
+        cap_part = (
+            f"Line effective capacity changes from {sim_res.original_line_capacity:.2f} u/hr "
+            f"to {sim_res.simulated_line_capacity:.2f} u/hr "
+            f"({sim_res.capacity_gain_units_hr:+.2f} u/hr)"
+        )
+    else:
+        avail_delta = sim_res.simulated_available_capacity - sim_res.original_available_capacity
+        cap_part = (
+            f"Line available capacity (partial) changes from "
+            f"{sim_res.original_available_capacity:.2f} u/hr to "
+            f"{sim_res.simulated_available_capacity:.2f} u/hr ({avail_delta:+.2f} u/hr); "
+            "effective capacity is Unavailable"
+        )
+    if sim_res.estimated_upper_bound_throughput is not None:
+        tp_part = (
+            f"upper-bound throughput is {sim_res.estimated_upper_bound_throughput:.2f} u/hr "
+            f"({sim_res.estimated_upper_bound_gain:+.2f} u/hr)"
+        )
+    else:
+        tp_part = "upper-bound throughput estimate is Unavailable"
+    return f"Simulation summary: {cap_part}; {tp_part}."
+
+
 def render_simulation_section(
     df_input: pd.DataFrame,
     cap_result: LineCapacityResult,
@@ -1135,7 +1297,7 @@ def render_simulation_section(
 ) -> None:
     """Render Phase 6.1 & 6.2 what-if simulation and ROI estimation."""
     st.markdown(
-        '<div class="section-heading">What-If Simulation &amp; Financial Impact</div>',
+        '<h2 class="section-heading">What-If Simulation &amp; Financial Impact</h2>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -1301,11 +1463,13 @@ def render_simulation_section(
         "Capacity Constraint",
         f"{sim_res.original_capacity_constraint} → {sim_res.simulated_capacity_constraint}",
         delta="Shifted" if sim_res.capacity_constraint_shifted else "Unchanged",
+        delta_color="off",
     )
     c4.metric(
         "Diagnosed Bottleneck",
         f"{sim_res.original_diagnosed_bottleneck} → {sim_res.simulated_diagnosed_bottleneck}",
         delta="Shifted" if sim_res.diagnosed_bottleneck_shifted else "Unchanged",
+        delta_color="off",
     )
 
     if fin_res.is_quantifiable:
@@ -1353,6 +1517,10 @@ def render_simulation_section(
         margin=dict(l=20, r=20, t=45, b=20),
     )
     st.plotly_chart(fig_sim, use_container_width=True)
+    st.caption(format_simulation_summary(sim_res))
+    basis_label, sim_rows = build_simulation_comparison_rows(sim_res)
+    with st.expander(f"Accessible table: Original vs. simulated {basis_label}", expanded=False):
+        st.dataframe(pd.DataFrame(sim_rows), use_container_width=True, hide_index=True)
 
 
 def main() -> None:
