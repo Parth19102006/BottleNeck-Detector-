@@ -218,7 +218,7 @@ def render_hero() -> None:
         """
         <div class="status-badge">
             <span class="status-dot"></span>
-            <span>Integrated Analytics · Phases 0–7</span>
+            <span>Manufacturing Intelligence · Hackathon Prototype</span>
         </div>
         <h1 class="hero-title">Bottleneck Doctor</h1>
         <p class="hero-subtitle">Intelligent Production Bottleneck Detection &amp; Optimization</p>
@@ -309,6 +309,29 @@ def _build_uploaded_dataset_id(filename: str, df: pd.DataFrame) -> str:
     return f"upload_{filename}_{digest}"
 
 
+def read_uploaded_csv_bytes(uploaded_file) -> tuple[bytes | None, ImportResult | None]:
+    """Check uploaded file size before copying bytes into memory."""
+    file_size = getattr(uploaded_file, "size", None)
+    if file_size is not None and file_size > MAX_UPLOAD_BYTES:
+        return None, ImportResult(
+            ok=False,
+            errors=[
+                f"File size ({file_size / (1024 * 1024):.1f} MB) exceeds "
+                f"the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit."
+            ],
+        )
+    raw_bytes = uploaded_file.getvalue()
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        return None, ImportResult(
+            ok=False,
+            errors=[
+                f"File size ({len(raw_bytes) / (1024 * 1024):.1f} MB) exceeds "
+                f"the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit."
+            ],
+        )
+    return raw_bytes, None
+
+
 def import_uploaded_dataframe(
     raw_df: pd.DataFrame,
     filename: str,
@@ -389,18 +412,13 @@ def render_dataset_controls() -> tuple[
                         key="global_demand_input",
                     )
             if uploaded_file is not None:
-                raw_bytes = uploaded_file.getvalue()
-                file_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
+                raw_bytes, size_err = read_uploaded_csv_bytes(uploaded_file)
                 raw_df: pd.DataFrame | None = None
-                if len(raw_bytes) > MAX_UPLOAD_BYTES:
-                    import_res = ImportResult(
-                        ok=False,
-                        errors=[
-                            f"File size ({len(raw_bytes) / (1024 * 1024):.1f} MB) exceeds "
-                            f"the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit."
-                        ],
-                    )
-                else:
+                file_hash = ""
+                if size_err is not None:
+                    import_res = size_err
+                elif raw_bytes is not None:
+                    file_hash = hashlib.sha256(raw_bytes).hexdigest()[:12]
                     try:
                         raw_df = pd.read_csv(
                             io.BytesIO(raw_bytes),

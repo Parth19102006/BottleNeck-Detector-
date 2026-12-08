@@ -208,3 +208,30 @@ def test_app_import_workflow_factory_canonical_ambiguous_and_manual():
     res_m2, id_m2 = import_uploaded_dataframe(canon_df2, "same.csv")
     assert res_m1.ok is True and res_m2.ok is True
     assert id_m1 != id_m2
+
+
+def test_oversized_upload_rejected_before_getvalue():
+    from app import read_uploaded_csv_bytes
+    from src.importer import MAX_UPLOAD_BYTES
+
+    class _OversizedStub:
+        size = MAX_UPLOAD_BYTES + 1024
+
+        def getvalue(self):
+            raise AssertionError("getvalue() must not be called for oversized uploads")
+
+    raw, err = read_uploaded_csv_bytes(_OversizedStub())
+    assert raw is None
+    assert err is not None and err.ok is False
+    assert any("upload limit" in e for e in err.errors)
+
+    class _ValidStub:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+            self.size = len(payload)
+
+        def getvalue(self) -> bytes:
+            return self._payload
+
+    ok_raw, ok_err = read_uploaded_csv_bytes(_ValidStub(b"a,b\n1,2\n"))
+    assert ok_err is None and ok_raw == b"a,b\n1,2\n"
