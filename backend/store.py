@@ -86,7 +86,8 @@ class DatasetStore:
                 self._uploads.move_to_end(dataset.dataset_id)
             self._uploads[dataset.dataset_id] = dataset
             while len(self._uploads) > self._max_datasets:
-                self._uploads.popitem(last=False)
+                evicted_id, _ = self._uploads.popitem(last=False)
+                self._purge_analyses_for_dataset(evicted_id)
 
     def get_dataset(self, dataset_id: str) -> StoredDataset | None:
         with self._lock:
@@ -119,14 +120,28 @@ class DatasetStore:
             if time.time() - created_at > self._ttl_seconds:
                 del self._analyses[analysis_id]
                 return None
+            dataset_id = getattr(result, "dataset_id", None)
+            if isinstance(dataset_id, str) and self.get_dataset(dataset_id) is None:
+                del self._analyses[analysis_id]
+                return None
             self._analyses.move_to_end(analysis_id)
             return result
+
+    def _purge_analyses_for_dataset(self, dataset_id: str) -> None:
+        stale = [
+            aid
+            for aid, (_, res) in self._analyses.items()
+            if getattr(res, "dataset_id", None) == dataset_id
+        ]
+        for aid in stale:
+            del self._analyses[aid]
 
     def _evict_expired(self) -> None:
         now = time.time()
         expired = [k for k, v in self._uploads.items() if now - v.created_at > self._ttl_seconds]
         for k in expired:
             del self._uploads[k]
+            self._purge_analyses_for_dataset(k)
 
 
 _TTL = int(os.getenv("DATASET_TTL_SECONDS", "7200"))

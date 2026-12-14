@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import type { FinancialInputs, SimulationRunResponse } from "../api/types";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { KpiCard } from "../components/domain/KpiCard";
-import { SimulationComparisonChart } from "../components/charts/ProductionCharts";
+import { SimulationComparisonChart, RoiFinancialChart } from "../components/charts/ProductionCharts";
 
 export const SimulatorPage: React.FC = () => {
   const { analysis, sourceMode, scenarioKey, uploadedDataset, demandPerHr } = useWorkspace();
@@ -42,6 +42,18 @@ export const SimulatorPage: React.FC = () => {
 
   const runSim = async () => {
     if (!activeRec) return;
+    if (!Number.isFinite(opHours) || opHours <= 0) {
+      setSimError("Operating hours per year must be greater than 0.");
+      return;
+    }
+    if (!Number.isFinite(implCost) || implCost < 0 || !Number.isFinite(annualOpCost) || annualOpCost < 0) {
+      setSimError("Implementation and operating costs must be non-negative.");
+      return;
+    }
+    if (!Number.isFinite(realization) || realization <= 0 || realization > 1) {
+      setSimError("Realization factor must be between 0 (exclusive) and 1 (inclusive).");
+      return;
+    }
     setSimLoading(true);
     setSimError(null);
     try {
@@ -258,7 +270,10 @@ export const SimulatorPage: React.FC = () => {
             />
           </div>
 
-          <SimulationComparisonChart stages={sim.stage_simulations} />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <SimulationComparisonChart stages={sim.stage_simulations} />
+            {fin && <RoiFinancialChart financial={fin} />}
+          </div>
 
           {sim.warnings.length > 0 && (
             <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900 space-y-1">

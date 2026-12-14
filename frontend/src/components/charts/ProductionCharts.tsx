@@ -11,7 +11,7 @@ import {
   LineChart,
   Line,
 } from "recharts";
-import type { StageCapacity, StageSimulation } from "../../api/types";
+import type { FinancialResult, StageCapacity, StageSimulation } from "../../api/types";
 
 const STAGE_LINE_COLORS = ["#1D4ED8", "#0F766E", "#D97706", "#DC2626", "#7C3AED", "#0284C7"];
 
@@ -26,7 +26,11 @@ export const CapacityComparisonChart: React.FC<{ stages: StageCapacity[] }> = ({
   }));
 
   return (
-    <div className="bg-white border border-slate-200 rounded-md p-4">
+    <div
+      role="img"
+      aria-label="Bar chart comparing rated, available, effective capacity and good throughput per stage"
+      className="bg-white border border-slate-200 rounded-md p-4"
+    >
       <h3 className="text-sm font-semibold text-slate-900">Capacity vs. Throughput (units/hr)</h3>
       <p className="text-xs text-slate-500 mb-3">
         Stage-by-stage rated, available, effective capacity, and observed good throughput.
@@ -59,7 +63,11 @@ export const LossBreakdownChart: React.FC<{ stages: StageCapacity[] }> = ({ stag
   }));
 
   return (
-    <div className="bg-white border border-slate-200 rounded-md p-4">
+    <div
+      role="img"
+      aria-label="Bar chart comparing rated, available, effective capacity and good throughput per stage"
+      className="bg-white border border-slate-200 rounded-md p-4"
+    >
       <h3 className="text-sm font-semibold text-slate-900">OEE Loss Breakdown (units/hr)</h3>
       <p className="text-xs text-slate-500 mb-3">
         Capacity lost to downtime, cycle-time slowdown, and quality defects.
@@ -95,7 +103,11 @@ export const QueueTrendChart: React.FC<{
   }
 
   return (
-    <div className="bg-white border border-slate-200 rounded-md p-4">
+    <div
+      role="img"
+      aria-label="Bar chart comparing rated, available, effective capacity and good throughput per stage"
+      className="bg-white border border-slate-200 rounded-md p-4"
+    >
       <h3 className="text-sm font-semibold text-slate-900">WIP Queue Trend Across Shifts</h3>
       <p className="text-xs text-slate-500 mb-3">
         Shift-end work-in-process waiting before each stage (units).
@@ -140,7 +152,11 @@ export const SimulationComparisonChart: React.FC<{ stages: StageSimulation[] }> 
   }));
 
   return (
-    <div className="bg-white border border-slate-200 rounded-md p-4">
+    <div
+      role="img"
+      aria-label="Bar chart comparing rated, available, effective capacity and good throughput per stage"
+      className="bg-white border border-slate-200 rounded-md p-4"
+    >
       <h3 className="text-sm font-semibold text-slate-900">
         Before vs. After Stage Capacity ({usesEffective ? "Effective" : "Available"}, units/hr)
       </h3>
@@ -154,6 +170,46 @@ export const SimulationComparisonChart: React.FC<{ stages: StageSimulation[] }> 
             <Legend wrapperStyle={{ fontSize: 12 }} />
             <Bar dataKey="Baseline" fill="#94A3B8" radius={[3, 3, 0, 0]} />
             <Bar dataKey="Simulated" fill="#1D4ED8" radius={[3, 3, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+};
+
+export const RoiFinancialChart: React.FC<{ financial: FinancialResult }> = ({ financial }) => {
+  if (!financial.is_quantifiable) return null;
+  const sym = financial.currency === "INR" ? "₹" : "$";
+  const data = [
+    { metric: "Impl. Cost", amount: Number(financial.implementation_cost.toFixed(0)) },
+    { metric: "Annual Op Cost", amount: Number(financial.annual_operating_cost.toFixed(0)) },
+    {
+      metric: "Gross Benefit/Yr",
+      amount: Number((financial.annual_contribution_benefit ?? 0).toFixed(0)),
+    },
+    {
+      metric: "Net Benefit/Yr",
+      amount: Number((financial.annual_net_benefit ?? 0).toFixed(0)),
+    },
+  ];
+
+  return (
+    <div
+      role="img"
+      aria-label="Bar chart of first-year implementation cost, operating cost, and annual financial benefit"
+      className="bg-white border border-slate-200 rounded-md p-4"
+    >
+      <h3 className="text-sm font-semibold text-slate-900">
+        First-Year Financial Impact Breakdown ({sym})
+      </h3>
+      <div className="h-64 mt-3">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={data} margin={{ top: 8, right: 16, left: 8, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+            <XAxis dataKey="metric" tick={{ fontSize: 12, fill: "#334155" }} />
+            <YAxis tick={{ fontSize: 12, fill: "#334155" }} />
+            <Tooltip formatter={(val: number) => `${sym}${val.toLocaleString()}`} />
+            <Bar dataKey="amount" name={`Amount (${sym})`} fill="#0F766E" radius={[3, 3, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
       </div>

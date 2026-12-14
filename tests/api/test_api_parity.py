@@ -203,3 +203,43 @@ def test_csv_upload_partial_signals_and_security_guards() -> None:
 def test_sanitize_for_json_handles_nan_and_inf() -> None:
     cleaned = sanitize_for_json({"a": float("nan"), "b": float("inf"), "c": 1.5})
     assert cleaned == {"a": None, "b": None, "c": 1.5}
+
+
+def test_analysis_cache_key_precision_and_store_lru_ttl() -> None:
+    import time
+
+    local_store = DatasetStore(max_datasets=2, max_analyses=10, ttl_seconds=60)
+    r1 = run_analysis(local_store, scenario_key="breakdown", demand_per_hr=80.00001)
+    r2 = run_analysis(local_store, scenario_key="breakdown", demand_per_hr=80.00002)
+    assert r1.analysis_id != r2.analysis_id
+
+    # Upload 3 datasets into max_datasets=2 store -> oldest upload & its analysis evicted
+    ids: list[str] = []
+    anl_ids: list[str] = []
+    for idx in range(3):
+        csv_text = "\n".join([
+            "shift_date,shift_id,stage,stage_order,machines,rated_rate,scheduled_min,downtime_min,units_processed",
+            f"2026-11-23,S1,Cut,1,2,{50 + idx},480,10,360",
+            f"2026-11-23,S1,Pack,2,1,80,480,60,350",
+            f"2026-11-24,S1,Cut,1,2,{50 + idx},480,12,355",
+            f"2026-11-24,S1,Pack,2,1,80,480,55,345",
+            f"2026-11-25,S1,Cut,1,2,{50 + idx},480,8,365",
+            f"2026-11-25,S1,Pack,2,1,80,480,70,340",
+        ])
+        up = process_csv_upload(local_store, raw_bytes=csv_text.encode("utf-8"), filename=f"u{idx}.csv")
+        assert up.ok and up.dataset_id is not None
+        anl = run_analysis(local_store, dataset_id=up.dataset_id)
+        ids.append(up.dataset_id)
+        anl_ids.append(anl.analysis_id)
+
+    assert local_store.get_dataset(ids[0]) is None
+    assert local_store.get_analysis(anl_ids[0]) is None
+    assert local_store.get_dataset(ids[2]) is not None
+
+    # Scenarios remain protected and unaffected by upload LRU
+    assert local_store.get_scenario("breakdown") is not None
+
+    # TTL expiration purges upload and its cached analysis
+    local_store._uploads[ids[2]].created_at = time.time() - 120
+    assert local_store.get_dataset(ids[2]) is None
+    assert local_store.get_analysis(anl_ids[2]) is None

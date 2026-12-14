@@ -2,8 +2,15 @@
 
 **An explainable, data-driven manufacturing bottleneck diagnosis and decision-support platform.**
 
-**Live Application:** https://ekg6hxyzrgc8nwqhffk7ag.streamlit.app/  
+**Live Application (Streamlit):** https://ekg6hxyzrgc8nwqhffk7ag.streamlit.app/  
 **GitHub Repository:** https://github.com/Parth19102006/BottleNeck-Detector-
+
+## Live Deployment
+
+- **Frontend Application:** https://bottleneck-doctor-web.onrender.com
+- **Backend API:** https://bottleneck-doctor-api.onrender.com
+- **API Documentation (Swagger):** https://bottleneck-doctor-api.onrender.com/docs
+- **Backend Health Check:** https://bottleneck-doctor-api.onrender.com/api/health
 
 Bottleneck Doctor helps production managers and manufacturing engineers turn shift-level production records into clear capacity diagnostics, root-cause breakdowns, ranked improvement options, and demand-aware what-if and financial impact estimates.
 

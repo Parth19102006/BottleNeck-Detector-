@@ -295,8 +295,8 @@ def get_dataset_detail(dataset_store: DatasetStore, dataset_id: str) -> DatasetD
 
 
 def _make_analysis_id(dataset_id: str, demand_per_hr: float | None) -> str:
-    dem_str = f"{demand_per_hr:.4f}" if demand_per_hr is not None else "none"
-    digest = hashlib.sha256(f"{dataset_id}:{dem_str}".encode("utf-8")).hexdigest()[:12]
+    dem_str = repr(float(demand_per_hr)) if demand_per_hr is not None else "none"
+    digest = hashlib.sha256(f"{dataset_id}|demand={dem_str}".encode("utf-8")).hexdigest()[:16]
     return f"anl_{digest}"
 
 

@@ -24,16 +24,90 @@ interface WorkspaceState {
 
 const WorkspaceContext = createContext<WorkspaceState | undefined>(undefined);
 
+const STORAGE_KEY = "bd_workspace_v2";
+
+interface PersistedWorkspace {
+  sourceMode: "scenario" | "upload";
+  scenarioKey: string;
+  uploadedDatasetId: string | null;
+  uploadedFilename: string | null;
+  uploadDemandPerHr: number | null;
+}
+
+function loadPersisted(): PersistedWorkspace {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
+      return {
+        sourceMode: parsed.sourceMode === "upload" ? "upload" : "scenario",
+        scenarioKey: typeof parsed.scenarioKey === "string" ? parsed.scenarioKey : "breakdown",
+        uploadedDatasetId: typeof parsed.uploadedDatasetId === "string" ? parsed.uploadedDatasetId : null,
+        uploadedFilename: typeof parsed.uploadedFilename === "string" ? parsed.uploadedFilename : null,
+        uploadDemandPerHr: typeof parsed.uploadDemandPerHr === "number" ? parsed.uploadDemandPerHr : null,
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {
+    sourceMode: "scenario",
+    scenarioKey: "breakdown",
+    uploadedDatasetId: null,
+    uploadedFilename: null,
+    uploadDemandPerHr: null,
+  };
+}
+
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initial = loadPersisted();
+
   const [scenarios, setScenarios] = useState<ScenarioInfo[]>([]);
-  const [sourceMode, setSourceMode] = useState<"scenario" | "upload">("scenario");
-  const [scenarioKey, setScenarioKey] = useState<string>("breakdown");
-  const [uploadedDataset, setUploadedDatasetState] = useState<DatasetUploadResponse | null>(null);
-  const [demandPerHr, setDemandState] = useState<number | null>(80);
+  const [sourceMode, setSourceMode] = useState<"scenario" | "upload">(initial.sourceMode);
+  const [scenarioKey, setScenarioKey] = useState<string>(initial.scenarioKey);
+  const [uploadedDataset, setUploadedDatasetState] = useState<DatasetUploadResponse | null>(
+    initial.uploadedDatasetId
+      ? {
+          ok: true,
+          dataset_id: initial.uploadedDatasetId,
+          filename: initial.uploadedFilename ?? "Uploaded CSV",
+          row_count: 0,
+          columns: [],
+          mapping_suggestion: null,
+          applied_mapping: {},
+          unmapped_columns: [],
+          ambiguous_targets: {},
+          conversions_applied: [],
+          warnings: [],
+          errors: [],
+          quality_report: null,
+          preview_rows: [],
+        }
+      : null
+  );
+  const [scenarioDemandPerHr, setScenarioDemandPerHr] = useState<number | null>(null);
+  const [uploadDemandPerHr, setUploadDemandPerHr] = useState<number | null>(initial.uploadDemandPerHr);
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [wakingBackend, setWakingBackend] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const demandPerHr = sourceMode === "scenario" ? scenarioDemandPerHr : uploadDemandPerHr;
+
+  useEffect(() => {
+    try {
+      const payload: PersistedWorkspace = {
+        sourceMode,
+        scenarioKey,
+        uploadedDatasetId: uploadedDataset?.ok ? uploadedDataset.dataset_id : null,
+        uploadedFilename: uploadedDataset?.filename ?? null,
+        uploadDemandPerHr,
+      };
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sourceMode, scenarioKey, uploadedDataset, uploadDemandPerHr]);
 
   useEffect(() => {
     let active = true;
@@ -46,10 +120,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       .then((list) => {
         if (!active) return;
         setScenarios(list);
-        const first = list.find((s) => s.key === "breakdown") ?? list[0];
-        if (first) {
-          setScenarioKey(first.key);
-          setDemandState(first.demand_per_hr);
+        const match = list.find((s) => s.key === scenarioKey) ?? list.find((s) => s.key === "breakdown") ?? list[0];
+        if (match) {
+          setScenarioKey(match.key);
+          setScenarioDemandPerHr(match.demand_per_hr);
         }
       })
       .catch((err) => {
@@ -74,13 +148,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (sourceMode === "scenario") {
         const res = await api.runAnalysis({
           scenario_key: scenarioKey,
-          demand_per_hr: demandPerHr,
+          demand_per_hr: scenarioDemandPerHr,
         });
         setAnalysis(res);
+        if (scenarioDemandPerHr === null && res.demand_per_hr !== null) {
+          setScenarioDemandPerHr(res.demand_per_hr);
+        }
       } else if (uploadedDataset?.ok && uploadedDataset.dataset_id) {
         const res = await api.runAnalysis({
           dataset_id: uploadedDataset.dataset_id,
-          demand_per_hr: demandPerHr,
+          demand_per_hr: uploadDemandPerHr,
         });
         setAnalysis(res);
       } else {
@@ -88,6 +165,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 404 && sourceMode === "upload") {
+        setAnalysis(null);
         setError("Uploaded dataset expired on server. Please re-upload your CSV in Data Management.");
       } else {
         setError(err instanceof Error ? err.message : "Analysis failed.");
@@ -95,7 +173,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } finally {
       setLoading(false);
     }
-  }, [sourceMode, scenarioKey, uploadedDataset, demandPerHr]);
+  }, [sourceMode, scenarioKey, scenarioDemandPerHr, uploadedDataset, uploadDemandPerHr]);
 
   useEffect(() => {
     void refreshAnalysis();
@@ -106,9 +184,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSourceMode("scenario");
       setScenarioKey(key);
       const meta = scenarios.find((s) => s.key === key);
-      if (meta) {
-        setDemandState(meta.demand_per_hr);
-      }
+      setScenarioDemandPerHr(meta ? meta.demand_per_hr : null);
     },
     [scenarios]
   );
@@ -117,12 +193,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setUploadedDatasetState(res);
     if (res.ok && res.dataset_id) {
       setSourceMode("upload");
+      // Never inherit previous scenario or previous upload demand
+      setUploadDemandPerHr(null);
     }
   }, []);
 
-  const setDemandPerHr = useCallback((demand: number | null) => {
-    setDemandState(demand);
-  }, []);
+  const setDemandPerHr = useCallback(
+    (demand: number | null) => {
+      if (sourceMode === "scenario") {
+        setScenarioDemandPerHr(demand);
+      } else {
+        setUploadDemandPerHr(demand);
+      }
+    },
+    [sourceMode]
+  );
 
   return (
     <WorkspaceContext.Provider

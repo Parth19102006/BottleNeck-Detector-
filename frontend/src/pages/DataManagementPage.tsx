@@ -32,6 +32,7 @@ export const DataManagementPage: React.FC = () => {
   const [uploadRes, setUploadRes] = useState<DatasetUploadResponse | null>(null);
   const [detail, setDetail] = useState<DatasetDetailResponse | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
 
   const [mapping, setMapping] = useState<Record<string, string>>({});
@@ -52,6 +53,14 @@ export const DataManagementPage: React.FC = () => {
     file: File,
     explicitMapping?: Record<string, string>
   ) => {
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      setUploadErr("Only .csv files are supported.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setUploadErr("File size exceeds the 10 MB upload limit.");
+      return;
+    }
     setSelectedFile(file);
     setUploading(true);
     setUploadErr(null);
@@ -129,20 +138,36 @@ export const DataManagementPage: React.FC = () => {
         })}
       </div>
 
-      {/* CSV Upload */}
+      {/* CSV Upload with Drag-and-Drop */}
       <div className="bg-white border border-slate-200 rounded-md p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const dropped = e.dataTransfer.files?.[0];
+            if (dropped) void handleFileUpload(dropped);
+          }}
+          className={`border-2 border-dashed rounded-md p-4 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+            dragActive ? "border-brand-700 bg-brand-50/50" : "border-slate-300 bg-slate-50/50"
+          }`}
+        >
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Upload Custom Production CSV</h2>
             <p className="text-xs text-slate-500">
-              One row per (stage × shift). Supports automatic alias mapping and unit normalization.
+              Drag and drop a CSV file here or browse. One row per (stage × shift), max 10 MB.
             </p>
           </div>
-          <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold cursor-pointer">
+          <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded bg-brand-700 hover:bg-brand-800 text-white text-xs font-semibold cursor-pointer focus-within:ring-2 focus-within:ring-brand-700">
             <Upload className="w-3.5 h-3.5" />
             <span>{uploading ? "Validating..." : "Choose CSV File"}</span>
             <input
               type="file"
+              aria-label="Upload production CSV file"
               accept=".csv,text/csv"
               className="hidden"
               onChange={(e) => {

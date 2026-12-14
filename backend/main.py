@@ -59,6 +59,11 @@ app.add_middleware(
 )
 
 
+ALLOWED_CSV_MIME_TYPES = frozenset(
+    {"", "text/csv", "application/csv", "application/vnd.ms-excel", "text/plain", "application/x-csv"}
+)
+
+
 @app.exception_handler(APIError)
 async def api_error_handler(_request: Request, exc: APIError) -> JSONResponse:
     payload = ErrorResponse(
@@ -67,6 +72,15 @@ async def api_error_handler(_request: Request, exc: APIError) -> JSONResponse:
         details=exc.details,
     )
     return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, _exc: Exception) -> JSONResponse:
+    payload = ErrorResponse(
+        error_code="INTERNAL_ERROR",
+        message="An unexpected server error occurred.",
+    )
+    return JSONResponse(status_code=500, content=payload.model_dump())
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["System"])
@@ -118,13 +132,29 @@ async def upload_dataset(
             message="Only .csv files are supported.",
         )
 
-    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in ALLOWED_CSV_MIME_TYPES:
         raise APIError(
-            status_code=413,
-            error_code="UPLOAD_TOO_LARGE",
-            message=f"File size exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.",
+            status_code=422,
+            error_code="INVALID_FILE_TYPE",
+            message=f"Unsupported media type '{content_type}' for CSV upload.",
         )
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(65_536)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > MAX_UPLOAD_BYTES:
+            raise APIError(
+                status_code=413,
+                error_code="UPLOAD_TOO_LARGE",
+                message=f"File size exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.",
+            )
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
 
     parsed_mapping: dict[str, str] | None = None
     if column_mapping:
